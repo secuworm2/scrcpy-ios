@@ -3,7 +3,7 @@
 scrcpy처럼 iPhone 화면을 Windows PC에 미러링하는 도구. 드라이버 설치가 필요 없다.
 [UxPlay](https://github.com/FDH2/UxPlay)(AirPlay 수신기)를 저지연 설정으로 묶어 실행하는 런처다.
 
-- 대상: Windows 10/11 x64, iPhone (iOS 15.6에서 검증)
+- 대상: Windows 10/11 x64, iPhone (iPhone 8 / iOS 15.6, iPhone X / iOS 16.7에서 검증)
 - 방식: AirPlay (같은 Wi-Fi), 하드웨어 H.264 디코드(D3D11), 영상 동기화 끔
 - 라이선스: GPL-3.0 (UxPlay와 동일)
 
@@ -64,11 +64,20 @@ PC를 iPhone에 **Bluetooth 마우스**로 보여 주고, 미러링 창 위의 �
 드래그 중에는 리포트를 하나 보낼 때마다 최신 마우스 위치로 다시 계획하고 x/y를 번갈아 움직여, 대각선이 계단 모양 없이 따라간다.
 버튼을 누른 채 미러링 창 밖으로 나가서 떼도 PC의 실제 버튼 상태를 보고 iPhone의 손가락을 뗀다.
 
+포인터는 상대 좌표라서 화면 가장자리에 밀어 위치를 맞춘다. 홈 버튼이 없는 iPhone은 화면 모서리가 둥글어서, 모서리로 밀면 포인터가
+안쪽(iPhone X에서 약 11 pt)에 멈춰 클릭이 오른쪽 아래로 어긋났다. 그래서 모서리가 아니라 곧은 변(왼쪽 변은 위에서 1/4 지점,
+위쪽 변은 왼쪽에서 16 % 지점)에 대고 축마다 따로 맞춘다.
+
+**iPhone을 바꿔 쓸 때**
+- PC 하나에 여러 iPhone을 페어링할 수 있지만, 마우스와 키보드 입력은 그때 Bluetooth로 연결된 iPhone으로 간다. 다른 iPhone을 쓸 때는 쓰던 iPhone의 Bluetooth를 끈다.
+  응답하지 않는 iPhone은 1초 안에 감지해 건너뛰므로 다른 iPhone의 입력이 막히지 않는다.
+- 보정값은 하나다. iPhone 8과 iPhone X처럼 화면 폭이 같은(375 pt) 기종끼리는 측정값이 1~2 %밖에 다르지 않았지만, 기종을 바꾸면 한 번 다시 보정하는 것이 안전하다.
+
 **한계**
 - 지연의 대부분은 AirPlay 영상 경로(약 200 ms)에서 생긴다. 입력 쪽(Bluetooth)은 수 ms 수준이라 줄여도 체감이 달라지지 않았다. 추적 감도를 올려도 지연은 그대로다.
 - AssistiveTouch 포인터(회색 원)와 메뉴 버튼이 화면과 미러링 영상에 보인다.
 - PC 키보드 입력은 `--keyboard`로 켠다 (아래 "PC 키보드 입력").
-- iPhone 8 / iOS 15.6에서만 검증했다. 보정은 가로 이동량이 세로에도 같다고 가정한다.
+- iPhone 8 / iOS 15.6, iPhone X / iOS 16.7에서 검증했다. 가로 화면, Dynamic Island 기종, iPad, iOS 17 이상은 아직 확인하지 않았다. 보정은 가로 이동량이 세로에도 같다고 가정한다.
 - 이 PC의 Bluetooth 어댑터가 LE 주변기기(peripheral) 역할을 지원해야 한다.
 
 ## PC 키보드 입력 (`--keyboard`)
@@ -80,12 +89,18 @@ iPhone은 일반 블루투스 키보드처럼 다루므로 화면 키보드가 �
 - 한/영 키는 짧은 Caps Lock으로 보낸다. iOS에서 Caps Lock은 한글과 영어만 오가고, Ctrl+Space는 이모티콘 키보드까지 순환한다
   (설정 -> 일반 -> 키보드 -> 하드웨어 키보드의 "Caps Lock 언어 전환"이 켜져 있어야 한다). Alt+Tab, Alt+F4, Alt+Enter(전체 화면), Windows 키는 Windows가 그대로 쓴다.
 - **Ctrl+V**(또는 트레이 메뉴)로 **PC 클립보드의 글자를 iPhone에 입력**한다. 한글은 자모로 풀어 두벌식 키로 치고 iPhone이 다시 조합한다.
-  영어와 한글이 섞여 있으면 중간에 입력 언어를 바꾼다. 이 프로그램은 iPhone의 현재 입력 언어를 직접 알 수 없어서, 모를 때는 **텍스트의 첫 글자와 같은 언어로 되어 있다고 가정**한다
-  (iPhone은 입력 언어를 키보드 LED로도 알려 주지 않는다. 한/영 키, Caps Lock, 붙여넣기는 이 프로그램이 따라간다). 이모지와 그 밖의 문자는 빠진다. iOS에서 Ctrl+V는 원래 아무 동작도 하지 않는다(붙여넣기는 Cmd+V).
+  영어와 한글이 섞여 있으면 중간에 Caps Lock으로 입력 언어를 바꾼다. 이모지와 그 밖의 문자는 빠진다. iOS에서 Ctrl+V는 원래 아무 동작도 하지 않는다(붙여넣기는 Cmd+V).
+- **붙여넣기의 입력 언어**: iPhone은 지금 입력 언어를 알려 주지 않고(키보드 LED도 항상 0), "무조건 영어로" 바꾸는 키도 없다(LANG2를 무시한다).
+  그래서 이 프로그램은 한/영 키, Caps Lock, 붙여넣기를 보고 언어를 따라가며, 프로그램을 띄운 직후처럼 모를 때는 **iPhone이 텍스트 첫 글자와 같은 언어라고 가정**한다.
+  - 붙여넣기 전에 iPhone을 텍스트 첫 글자 언어로 맞춰 두면 된다.
+  - 가정이 틀려 `안녕`이 `dkssud`처럼 들어갔다면, 그 뒤로도 반대로 따라가게 된다. **Ctrl+Space**를 한 번 누르면(입력 언어가 다음 키보드로 바뀌고) 프로그램이 짐작을 버린다.
+    iPhone을 텍스트 첫 글자 언어로 다시 맞춘 뒤 붙여넣는다.
 - 마우스로 화면 키보드를 누르고 싶으면 AssistiveTouch -> "화면 키보드 보기"를 켠다.
-- 구현 메모: 키보드와 마우스를 한 장치로 묶을 때 HID 리포트 맵에서 **키보드를 먼저** 선언해야 한다. 마우스가 먼저면 iOS(backboardd)가 키보드를
-  보조 용도로 보고 하드웨어 키보드로 등록하지 않는다 (`Ignoring service with secondary keyboard usage`). 그러면 키는 들어가지만 화면 키보드가 남고
-  입력 언어를 바꿔도 키 배열이 바뀌지 않아 한글을 입력할 수 없었다.
+- 구현 메모: 마우스와 키보드는 **Bluetooth HID 서비스 두 개**로 나뉘어 있다(iPhone에는 장치 두 개로 보인다). 한 장치로 묶으면 둘 중 하나가
+  "보조 용도"가 되는데, iOS가 각각 다르게 거부했다.
+  - 마우스를 먼저 선언하면 iOS 15 backboardd가 키보드를 하드웨어 키보드로 등록하지 않는다(`Ignoring service with secondary keyboard usage`).
+    키는 들어가지만 화면 키보드가 남고, 입력 언어를 바꿔도 키 배열이 바뀌지 않아 한글을 입력할 수 없었다.
+  - 키보드를 먼저 선언하면 iOS 16(iPhone X)의 AssistiveTouch가 마우스 휠로 스크롤하지 않는다(iOS 15.6은 됐다).
 
 ## 터치 제어 - WebDriverAgent 방식 (선택)
 
@@ -121,6 +136,9 @@ scrcpy-ios.exe --touch --wda-bundle com.facebook.WebDriverAgentRunner.xctrunner.
   실행할 때 이런 어댑터가 켜져 있으면 안내 문구를 출력한다.
 - **목록에서 사라짐**: Wi-Fi가 바뀌거나 Bonjour 서비스가 재시작되면 등록이 떨어질 수 있다. 기본으로 켜진 감시(`--no-reannounce`로 끔)가 약 1분 안에 감지해 프로그램을 다시 시작한다.
   `dns-sd.exe`가 있어야 동작한다.
+- **페어링 뒤 마우스/키보드가 안 됨**: 로그에 `sending over Bluetooth timed out`이 계속 나오면, iPhone과 PC 양쪽에서 서로를 지우고(PC: 설정 -> Bluetooth 장치) 프로그램을 다시 실행한 뒤 다시 페어링한다.
+  iPhone에서는 **두 번째** `WIN-...` 항목(BLE)으로 연결한다.
+- **휠 스크롤이 안 됨 (iOS 16)**: 예전 버전(마우스와 키보드를 한 서비스로 묶은 버전)으로 페어링한 경우다. iPhone에서 기기를 지우고 다시 페어링한다.
 - **창이 안 뜸/바로 종료**: `scrcpy-ios.exe --software --debug` 로 확인.
 - **영상이 멈춤**: iPhone 화면이 꺼지거나 잠기지 않았는지 확인.
 
@@ -155,7 +173,7 @@ powershell -File scripts/package.ps1      # -> dist/scrcpy-ios/
 - `scripts/package.ps1` : 런처 + UxPlay + 필요한 DLL/GStreamer 플러그인을 한 폴더로 패키징
 - `third_party/uxplay` : UxPlay 소스 (GPL-3.0, FDH2/UxPlay)
 - `docs/touch-input-notes.md` : 입력 방식 검토와 측정 기록
-- 예정: 탈옥하지 않은 기기와 다른 iPhone 기종 검증
+- 예정: 가로 화면, Dynamic Island 기종과 iPad, iOS 17 이상 검증
 
 ## 라이선스 고지
 

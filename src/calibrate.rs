@@ -290,7 +290,7 @@ is the window partly covered or resized, or is something moving on the iPhone sc
     // 4. check: plan moves along the row with the new table and compare where the pointer really ends up
     let frame = (width, width * 2.0); // only the width matters: the check moves along x
     let mut pointer = Pointer::with_gain(gain.clone());
-    let _ = pointer.home(); // the pointer is at the left edge of the row, which is x = 0 for the planner
+    pointer.assume_at((0.0, 0.0)); // the pointer is at the left edge of the row, which is x = 0 for the planner
     rig.reports(-127, 0, HOME_REPORTS)?;
     let mut last = rig.picture()?;
     let mut prev_x = edge_l;

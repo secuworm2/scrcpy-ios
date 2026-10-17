@@ -24,6 +24,13 @@ const REPORT_GAP: Duration = Duration::from_millis(8);
 /// position, and a short gap keeps a drag close behind the mouse (a move takes 2-8 reports).
 const MOVE_GAP: Duration = Duration::from_millis(2);
 const HOME_REPORTS: usize = 26; // 26 x 127 units is far more than any screen
+/// Reports that push the pointer against one edge once it is near it.
+const EDGE_REPORTS: usize = 4;
+/// Where the edges are pushed against while homing: the left edge at this share of the height, the top edge at
+/// this share of the width. Both are clear of the rounded display corners of Face ID iPhones (radius up to about
+/// 55 pt), where iOS stops the pointer short of the corner, and of the iPhone X notch.
+const EDGE_ROW: f64 = 0.25;
+const EDGE_COLUMN: f64 = 0.16;
 const REHOME_AFTER_REPORTS: u32 = 300;
 const IDLE_BEFORE_REHOME: Duration = Duration::from_millis(1500);
 const SETTLE_BEFORE_PRESS: Duration = Duration::from_millis(20);
@@ -78,18 +85,42 @@ impl Pointer {
         self.since_home >= REHOME_AFTER_REPORTS
     }
 
-    /// Pushes the pointer into the top-left corner, where iOS clamps it.
-    pub fn home(&mut self) -> Vec<Report> {
-        self.pos = Some((0.0, 0.0));
+    /// Brings the pointer to a known place, `(EDGE_COLUMN of the width, 0)`, on a frame of `size` pixels.
+    ///
+    /// Pushed into the top-left corner, the pointer stops at (0, 0) on an iPhone with square display corners, but
+    /// about 11 pt inside both edges on an iPhone X, whose corners are rounded (measured). So the corner only gets
+    /// it close; each axis is then set against a straight stretch of edge: the left edge a quarter down, the top
+    /// edge a bit to the right of the corner.
+    pub fn home(&mut self, size: (f64, f64)) -> Vec<Report> {
+        let mut out = vec![Report { dx: -127, dy: -127 }; HOME_REPORTS];
+        self.pos = Some((0.0, 0.0)); // close enough to plan the next move; both axes are set exactly below
+        while let Some(r) = self.step((0.0, size.1 * EDGE_ROW), size) {
+            out.push(r);
+        }
+        out.extend(vec![Report { dx: -127, dy: 0 }; EDGE_REPORTS]);
+        let y = self.pos.map_or(0.0, |p| p.1);
+        self.pos = Some((0.0, y));
+        while let Some(r) = self.step((size.0 * EDGE_COLUMN, y * size.1), size) {
+            out.push(r);
+        }
+        out.extend(vec![Report { dx: 0, dy: -127 }; EDGE_REPORTS]);
+        let x = self.pos.map_or(0.0, |p| p.0);
+        self.pos = Some((x, 0.0));
         self.since_home = 0;
-        vec![Report { dx: -127, dy: -127 }; HOME_REPORTS]
+        out
+    }
+
+    /// Takes the pointer to be at `pos` (a fraction of the frame), e.g. after the caller pushed it against an edge.
+    pub fn assume_at(&mut self, pos: (f64, f64)) {
+        self.pos = Some(pos);
+        self.since_home = 0;
     }
 
     /// Reports that move the pointer to `target` (frame pixels) on a frame of `size` pixels.
     pub fn goto(&mut self, target: (f64, f64), size: (f64, f64)) -> Vec<Report> {
         let mut out = Vec::new();
         if self.pos.is_none() {
-            out.extend(self.home());
+            out.extend(self.home(size));
         }
         while let Some(r) = self.step(target, size) {
             out.push(r);
@@ -266,7 +297,7 @@ impl Ctx {
         let buttons = self.buttons();
         let homing = !self.pointer.is_homed();
         if homing {
-            let reports = self.pointer.home();
+            let reports = self.pointer.home(self.size);
             self.emit(reports, buttons, REPORT_GAP);
         }
         let reports = self.pointer.goto(target, self.size);
@@ -473,10 +504,10 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
             }
             // Idle: home as soon as connected, and re-home now and then to cancel dead-reckoning drift.
             if !ctx.pointer.is_homed() {
-                let reports = ctx.pointer.home();
+                let reports = ctx.pointer.home(ctx.size);
                 ctx.emit(reports, 0, REPORT_GAP);
             } else if !ctx.pressed && ctx.pointer.needs_rehome() && last_activity.elapsed() > IDLE_BEFORE_REHOME {
-                let reports = ctx.pointer.home();
+                let reports = ctx.pointer.home(ctx.size);
                 ctx.emit(reports, 0, REPORT_GAP);
                 if let Some(t) = last_target {
                     ctx.goto(t);
@@ -503,12 +534,22 @@ mod tests {
     const SIZE: (f64, f64) = (750.0, 1334.0);
 
     #[test]
-    fn home_goes_to_the_corner() {
+    fn home_sets_each_axis_against_a_straight_edge() {
         let mut p = Pointer::new();
-        let r = p.home();
-        assert_eq!(r.len(), HOME_REPORTS);
-        assert!(r.iter().all(|r| *r == Report { dx: -127, dy: -127 }));
-        assert_eq!(p.pos(SIZE), Some((0.0, 0.0)));
+        let r = p.home(SIZE);
+        // into the corner first
+        assert!(r[..HOME_REPORTS].iter().all(|r| *r == Report { dx: -127, dy: -127 }));
+        let rest = &r[HOME_REPORTS..];
+        let left = rest.iter().position(|r| *r == Report { dx: -127, dy: 0 }).unwrap();
+        let up = rest.iter().position(|r| *r == Report { dx: 0, dy: -127 }).unwrap();
+        // down before pushing left, right before pushing up: away from the rounded corner
+        assert!(left > 0 && rest[..left].iter().all(|r| r.dx == 0 && r.dy > 0), "{rest:?}");
+        let between = &rest[left + EDGE_REPORTS..up];
+        assert!(!between.is_empty() && between.iter().all(|r| r.dy == 0 && r.dx > 0), "{rest:?}");
+        assert_eq!(rest.len(), up + EDGE_REPORTS);
+        let (x, y) = p.pos(SIZE).unwrap();
+        let tol = Gain::builtin().steps.last().unwrap().1 * SIZE.0 / 2.0 + 0.001;
+        assert!((x - SIZE.0 * EDGE_COLUMN).abs() <= tol && y == 0.0, "({x}, {y})");
     }
 
     #[test]
@@ -522,7 +563,7 @@ mod tests {
     #[test]
     fn goto_lands_within_half_a_smallest_step() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         for target in [(375.0, 667.0), (10.0, 1300.0), (740.0, 5.0), (222.0, 481.0), (223.0, 481.0), (0.0, 0.0)] {
             p.goto(target, SIZE);
             let (x, y) = p.pos(SIZE).unwrap();
@@ -534,7 +575,7 @@ mod tests {
     #[test]
     fn crossing_the_screen_takes_few_reports_and_repeating_is_free() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         let r = p.goto((375.0, 667.0), SIZE);
         assert!(r.len() <= 30, "crossing half the screen took {} reports", r.len());
         assert!(p.goto((375.0, 667.0), SIZE).is_empty());
@@ -543,7 +584,7 @@ mod tests {
     #[test]
     fn position_survives_a_window_resize() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         p.goto((375.0, 667.0), (750.0, 1334.0)); // the middle of the screen
         // the mirror window shrinks, so the frame is reported as 608x1080: still the middle, no movement needed
         assert!(p.goto((304.0, 540.0), (608.0, 1080.0)).len() <= 1);
@@ -559,7 +600,7 @@ mod tests {
     #[test]
     fn reports_are_single_axis_and_fit_in_i8() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         for r in p.goto((700.0, 1200.0), SIZE).iter().chain(p.goto((20.0, 30.0), SIZE).iter()) {
             assert!(r.dx == 0 || r.dy == 0);
         }
@@ -568,7 +609,7 @@ mod tests {
     #[test]
     fn a_diagonal_move_alternates_axes_instead_of_one_axis_then_the_other() {
         let mut p = Pointer::new();
-        p.home();
+        p.assume_at((0.0, 0.0));
         let r = p.goto((400.0, 400.0), SIZE);
         assert!(r.len() >= 2);
         assert!(r[0].dx != 0 && r[1].dy != 0, "first reports: {:?}", &r[..2]);
@@ -578,8 +619,8 @@ mod tests {
     fn step_by_step_reaches_the_same_place_as_goto_and_then_stops() {
         let mut a = Pointer::new();
         let mut b = Pointer::new();
-        a.home();
-        b.home();
+        a.home(SIZE);
+        b.home(SIZE);
         let target = (523.0, 911.0);
         let n = a.goto(target, SIZE).len();
         let mut m = 0;
@@ -595,7 +636,7 @@ mod tests {
     #[test]
     fn goto_settles_for_any_target_and_retargeting_mid_way() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         for i in 0..400 {
             let target = ((i * 37 % 751) as f64 + 0.25 * (i % 4) as f64, (i * 91 % 1335) as f64 + 0.5);
             // a drag changes its mind after a few reports
@@ -616,7 +657,7 @@ mod tests {
     #[test]
     fn targets_outside_the_frame_are_clamped() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         p.goto((5000.0, -50.0), SIZE);
         let (x, y) = p.pos(SIZE).unwrap();
         assert!(x <= SIZE.0 && y >= 0.0 && (x - SIZE.0).abs() < 4.0 && y < 4.0);
@@ -626,8 +667,8 @@ mod tests {
     fn wider_frames_scale_the_steps() {
         let mut a = Pointer::new();
         let mut b = Pointer::new();
-        a.home();
-        b.home();
+        a.home((750.0, 1334.0));
+        b.home((1125.0, 2001.0));
         let ra = a.goto((600.0, 0.0), (750.0, 1334.0));
         let rb = b.goto((600.0, 0.0), (1125.0, 2001.0)); // x1.5 width: each unit travels 1.5x as far
         let sum = |r: &[Report]| r.iter().map(|r| r.dx as i32).sum::<i32>();
@@ -637,13 +678,13 @@ mod tests {
     #[test]
     fn rehome_is_needed_after_many_reports() {
         let mut p = Pointer::new();
-        p.home();
+        p.home(SIZE);
         assert!(!p.needs_rehome());
         for i in 0..200 {
             p.goto(((i % 2) as f64 * 700.0 + 20.0, 300.0), SIZE);
         }
         assert!(p.needs_rehome());
-        p.home();
+        p.home(SIZE);
         assert!(!p.needs_rehome());
     }
 }

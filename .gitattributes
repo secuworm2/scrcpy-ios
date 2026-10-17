@@ -1,0 +1,4 @@
+* text=auto
+# These run under MSYS2/bash or are applied with `git apply`; CRLF would break them.
+*.sh    text eol=lf
+*.patch text eol=lf

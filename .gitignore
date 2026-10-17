@@ -1,0 +1,29 @@
+# build outputs
+/target/
+/dist/
+
+# third-party sources are fetched by scripts (see scripts/setup-uxplay.sh, scripts/build-ffmpeg-min.sh)
+/third_party/
+
+# local machine notes (contain device serial numbers and local paths)
+/CHANGES_AND_REVERT.md
+
+# downloaded tools / binaries
+*.exe
+!/dist/**/*.exe
+
+# logs
+*.log
+*.log.err
+*.h264
+
+# experiment build outputs and captures of the iPhone screen
+/experiments/*/target/
+/experiments/**/*.png
+/experiments/**/wda-sid.txt
+
+# AI assistant settings and notes (local only)
+/.claude/
+CLAUDE.md
+CLAUDE.local.md
+/.mcp.json

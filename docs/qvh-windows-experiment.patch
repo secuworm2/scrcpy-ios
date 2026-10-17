@@ -1,0 +1,177 @@
+diff --git a/cmd/probe/main.go b/cmd/probe/main.go
+new file mode 100644
+index 0000000..9d62f3e
+--- /dev/null
++++ b/cmd/probe/main.go
+@@ -0,0 +1,96 @@
++// Minimal gst-free entry point for validating QuickTime USB mirroring on Windows.
++package main
++
++import (
++	"bufio"
++	"fmt"
++	"io"
++	"os"
++	"os/signal"
++	"time"
++
++	"github.com/danielpaulus/quicktime_video_hack/screencapture"
++	"github.com/danielpaulus/quicktime_video_hack/screencapture/coremedia"
++	log "github.com/sirupsen/logrus"
++)
++
++func main() {
++	log.SetLevel(log.DebugLevel)
++	if len(os.Args) < 2 {
++		fmt.Println("usage: probe devices | activate | deactivate | record <out.h264>")
++		return
++	}
++	switch os.Args[1] {
++	case "devices":
++		list, err := screencapture.FindIosDevices()
++		if err != nil {
++			log.Fatal(err)
++		}
++		fmt.Println(screencapture.PrintDeviceDetails(list))
++	case "activate":
++		dev := mustDevice()
++		dev, err := screencapture.EnableQTConfig(dev)
++		if err != nil {
++			log.Fatal(err)
++		}
++		fmt.Println(dev.DetailsMap())
++	case "deactivate":
++		dev := mustDevice()
++		dev, err := screencapture.DisableQTConfig(dev)
++		if err != nil {
++			log.Fatal(err)
++		}
++		fmt.Println(dev.DetailsMap())
++	case "record":
++		if len(os.Args) < 3 {
++			log.Fatal("record needs <out.h264>")
++		}
++		record(os.Args[2])
++	}
++}
++
++func mustDevice() screencapture.IosDevice {
++	dev, err := screencapture.FindIosDevice("")
++	if err != nil {
++		log.Fatal(err)
++	}
++	return dev
++}
++
++func record(path string) {
++	f, err := os.Create(path)
++	if err != nil {
++		log.Fatal(err)
++	}
++	defer f.Close()
++	// audio is discarded for v1
++	writer := coremedia.NewAVFileWriter(bufio.NewWriter(f), bufio.NewWriter(io.Discard))
++
++	dev, err := screencapture.EnableQTConfig(mustDevice())
++	if err != nil {
++		log.Fatal(err)
++	}
++	adapter := screencapture.UsbAdapter{}
++	stop := make(chan interface{})
++	c := make(chan os.Signal, 1)
++	signal.Notify(c, os.Interrupt)
++	go func() {
++		for range c {
++			stop <- nil
++		}
++	}()
++	if len(os.Args) > 3 {
++		var secs int
++		fmt.Sscanf(os.Args[3], "%d", &secs)
++		go func() {
++			time.Sleep(time.Duration(secs) * time.Second)
++			stop <- nil
++		}()
++	}
++	mp := screencapture.NewMessageProcessor(&adapter, stop, writer, false)
++	err = adapter.StartReading(dev, &mp, stop)
++	writer.Stop()
++	if err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/screencapture/activator.go b/screencapture/activator.go
+index deab84b..0a8e261 100644
+--- a/screencapture/activator.go
++++ b/screencapture/activator.go
+@@ -21,6 +21,11 @@ func EnableQTConfig(device IosDevice) (IosDevice, error) {
+ 	}
+ 	if isValidIosDeviceWithActiveQTConfig(usbDevice.Desc) {
+ 		log.Debugf("Skipping %s because it already has an active QT config", usbSerial)
++		// Windows/WinUSB allows only one open handle per device, so release it before returning.
++		usbDevice.Close()
++		if err := ctx.Close(); err != nil {
++			log.Warn("failed closing context", err)
++		}
+ 		return device, nil
+ 	}
+ 
+@@ -50,6 +55,9 @@ func EnableQTConfig(device IosDevice) (IosDevice, error) {
+ 		break
+ 	}
+ 	log.Debugf("QTConfig for %s activated", usbSerial)
++	if cerr := ctx.Close(); cerr != nil {
++		log.Warn("failed closing context", cerr)
++	}
+ 	return device, err
+ }
+ 
+diff --git a/screencapture/discovery.go b/screencapture/discovery.go
+index 89dacc5..5053fa9 100644
+--- a/screencapture/discovery.go
++++ b/screencapture/discovery.go
+@@ -4,6 +4,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/google/gousb"
+ 	log "github.com/sirupsen/logrus"
+@@ -23,9 +24,20 @@ type IosDevice struct {
+ //OpenDevice finds a gousb.Device by using the provided iosDevice.SerialNumber. It returns an open device handle.
+ //Opening using VID and PID is not specific enough, as different iOS devices can have identical VID/PID combinations.
+ func OpenDevice(ctx *gousb.Context, iosDevice IosDevice) (*gousb.Device, error) {
+-	deviceList, err := ctx.OpenDevices(func(desc *gousb.DeviceDesc) bool {
+-		return true
+-	})
++	// Windows: opening every USB device fails with "bad access" on non-WinUSB ones and aborts the loop.
++	var deviceList []*gousb.Device
++	var err error
++	// Windows: a just-closed WinUSB handle may not be released yet, so retry briefly on "bad access".
++	for attempt := 0; attempt < 5; attempt++ {
++		deviceList, err = ctx.OpenDevices(func(desc *gousb.DeviceDesc) bool {
++			return desc.Vendor == gousb.ID(iosDevice.VID) && desc.Product == gousb.ID(iosDevice.PID)
++		})
++		if err == nil || len(deviceList) > 0 {
++			break
++		}
++		log.Debugf("open attempt %d failed: %v", attempt, err)
++		time.Sleep(250 * time.Millisecond)
++	}
+ 
+ 	if err != nil {
+ 		log.Warn("Error opening usb devices", err)
+diff --git a/screencapture/usbadapter.go b/screencapture/usbadapter.go
+index 0879537..6ff8563 100644
+--- a/screencapture/usbadapter.go
++++ b/screencapture/usbadapter.go
+@@ -52,7 +52,7 @@ func (usbAdapter *UsbAdapter) StartReading(device IosDevice, receiver UsbDataRec
+ 
+ 	config, err := usbDevice.Config(device.QTConfigIndex)
+ 	if err != nil {
+-		return errors.New("Could not retrieve config")
++		return fmt.Errorf("Could not retrieve config %d: %w", device.QTConfigIndex, err)
+ 	}
+ 
+ 	log.Debugf("QT Config is active: %s", config.String())

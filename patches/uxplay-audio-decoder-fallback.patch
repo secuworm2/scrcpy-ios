@@ -1,0 +1,76 @@
+diff --git a/renderers/audio_renderer.c b/renderers/audio_renderer.c
+index c33a0ce..b5d1523 100644
+--- a/renderers/audio_renderer.c
++++ b/renderers/audio_renderer.c
+@@ -34,6 +34,8 @@ const char * format[NFORMATS];
+ 
+ static const gchar *avdec_aac = "avdec_aac";
+ static const gchar *avdec_alac = "avdec_alac";
++/* scrcpy-ios: AAC decoder in use; falls back to fdkaacdec when libav is not bundled (smaller package) */
++static const gchar *aac_decoder = "avdec_aac";
+ static gboolean aac = FALSE;
+ static gboolean alac = FALSE;
+ static gboolean render_audio = FALSE;
+@@ -71,8 +73,9 @@ static const char aac_eld_caps[] ="audio/mpeg,mpegversion=(int)4,channels=(int)2
+ static gboolean check_plugins (void)
+ {
+     GstRegistry *registry = NULL;
+-    const gchar *needed[] = { "app", "libav", "playback", "autodetect", "videoparsersbad",  NULL};
+-    const gchar *gst[] = {"plugins-base", "libav", "plugins-base", "plugins-good", "plugins-bad", NULL};
++    /* scrcpy-ios: "libav" is no longer required here; AAC/ALAC decoder availability is checked in audio_renderer_init() */
++    const gchar *needed[] = { "app", "playback", "autodetect", "videoparsersbad",  NULL};
++    const gchar *gst[] = {"plugins-base", "plugins-base", "plugins-good", "plugins-bad", NULL};
+     registry = gst_registry_get ();
+     gboolean ret = TRUE;
+     for (int i = 0; i < g_strv_length ((gchar **) needed); i++) {
+@@ -121,6 +124,14 @@ static gboolean check_plugin_feature (const gchar *needed_feature)
+     return ret;
+ }
+ 
++static gboolean plugin_feature_exists (const gchar *feature)
++{
++    GstPluginFeature *f = gst_registry_find_feature (gst_registry_get (), feature, GST_TYPE_ELEMENT_FACTORY);
++    if (!f) return FALSE;
++    gst_object_unref (f);
++    return TRUE;
++}
++
+ bool gstreamer_init(){
+     gst_init(NULL,NULL);    
+     return (bool) check_plugins ();
+@@ -139,8 +150,21 @@ void audio_renderer_init(logger_t *render_logger, const char* audiosink, const b
+ 
+     logger = render_logger;
+     
+-    aac = check_plugin_feature (avdec_aac);
+-    alac = check_plugin_feature (avdec_alac);
++    if (plugin_feature_exists (avdec_aac)) {
++        aac = TRUE;
++    } else if (plugin_feature_exists ("faad")) {
++        aac_decoder = "faad";
++        aac = TRUE;
++    } else if (plugin_feature_exists ("fdkaacdec")) {
++        aac_decoder = "fdkaacdec";
++        aac = TRUE;
++    } else {
++        aac = check_plugin_feature (avdec_aac);
++    }
++    alac = plugin_feature_exists (avdec_alac);
++    if (!alac) {
++        g_print ("ALAC (audio-only AirPlay) decoding unavailable: '%s' not bundled; screen mirroring is unaffected.\n", avdec_alac);
++    }
+ 
+     for (int i = 0; i < NFORMATS ; i++) {
+         renderer_type[i] = (audio_renderer_t *)  calloc(1,sizeof(audio_renderer_t));
+@@ -150,7 +174,10 @@ void audio_renderer_init(logger_t *render_logger, const char* audiosink, const b
+         switch (i) {
+         case 0:    /* AAC-ELD */
+         case 2:    /* AAC-LC */
+-            if (aac) g_string_append(launch, "avdec_aac ! ");
++            if (aac) {
++                g_string_append(launch, aac_decoder);
++                g_string_append(launch, " ! ");
++            }
+             break;
+         case 1:    /* ALAC */
+             if (alac) g_string_append(launch, "avdec_alac ! ");

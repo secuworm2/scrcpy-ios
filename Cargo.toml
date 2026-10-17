@@ -1,0 +1,30 @@
+[package]
+name = "scrcpy-ios"
+version = "0.1.0"
+edition = "2021"
+description = "scrcpy-like iPhone screen mirroring launcher for Windows, built on UxPlay (AirPlay)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Storage_Xps",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_WinRT",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

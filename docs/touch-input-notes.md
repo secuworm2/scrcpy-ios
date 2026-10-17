@@ -102,6 +102,8 @@ iPhone 8 / iOS 15.6, AssistiveTouch 켠 상태.
   "Ignoring service with secondary keyboard usage" 규칙으로 이런 키보드를 하드웨어 키보드로 등록하지 않는다
   (`_lock_usableKeyboardAttached:`, `setKeyboardLayout:forSenderID:` 경로를 타지 않음).
   탈옥 기기에서 SSH로 `ioreg -l`(PrimaryUsage, CountryCode 확인)과 `/usr/libexec/backboardd` 문자열을 읽어 찾았다.
-- 해결: 키보드 컬렉션을 먼저 선언(PrimaryUsage 6). 화면 키보드가 사라지고 한/영 키(Ctrl+Space로 전송)와 Caps Lock 전환, 한글 조합이 정상 동작한다.
+- 해결: 키보드 컬렉션을 먼저 선언(PrimaryUsage 6). 화면 키보드가 사라지고 한/영 전환과 한글 조합이 정상 동작한다.
+- 언어 전환 키: Ctrl+Space는 한국어 -> 영어 -> 이모티콘으로 모든 키보드를 순환하고, 짧은 Caps Lock은 한국어 <-> 영어만 오간다.
+  그래서 한/영 키와 붙여넣기 중 전환은 Caps Lock으로 보낸다. iPhone이 쓰는 키보드 LED 값은 전환해도 항상 0이라 현재 언어를 알 방법은 없다.
   마우스(AssistiveTouch 포인터)는 보조 용도여도 그대로 동작한다.
 - 참고: 국가 코드는 재페어링 없이 재연결만으로 iPhone에 반영된다. 리포트 맵을 바꾸면 iPhone에서 기기를 지우고 다시 페어링해야 한다.

@@ -77,10 +77,11 @@ PC를 iPhone에 **Bluetooth 마우스**로 보여 주고, 미러링 창 위의 �
 iPhone은 일반 블루투스 키보드처럼 다루므로 화면 키보드가 사라지고, **한/영 키 또는 Caps Lock으로 한글/영어를 전환**해 입력한다 (iPhone에 한국어 키보드가 추가돼 있어야 한다).
 - **처음 한 번**: iPhone 설정 -> Bluetooth에서 `WIN-...` 항목을 모두 지우고(내 기기, 다른 기기 양쪽) Bluetooth를 껐다 켠 뒤, **두 번째** `WIN-...` 항목(BLE)으로 다시 페어링한다. iPhone이 키보드 구성을 기억하기 때문이다.
   페어링 후 키 입력이나 마우스가 안 되고 프로그램이 `sending over Bluetooth timed out`을 출력하면, PC의 Bluetooth 설정에서 iPhone 항목을 지우고 프로그램을 다시 실행한 뒤 다시 페어링한다.
-- 한/영 키는 Ctrl+Space(iOS의 입력 언어 전환)로 보낸다. Alt+Tab, Alt+F4, Alt+Enter(전체 화면), Windows 키는 Windows가 그대로 쓴다.
+- 한/영 키는 짧은 Caps Lock으로 보낸다. iOS에서 Caps Lock은 한글과 영어만 오가고, Ctrl+Space는 이모티콘 키보드까지 순환한다
+  (설정 -> 일반 -> 키보드 -> 하드웨어 키보드의 "Caps Lock 언어 전환"이 켜져 있어야 한다). Alt+Tab, Alt+F4, Alt+Enter(전체 화면), Windows 키는 Windows가 그대로 쓴다.
 - **Ctrl+V**(또는 트레이 메뉴)로 **PC 클립보드의 글자를 iPhone에 입력**한다. 한글은 자모로 풀어 두벌식 키로 치고 iPhone이 다시 조합한다.
   영어와 한글이 섞여 있으면 중간에 입력 언어를 바꾼다. 이 프로그램은 iPhone의 현재 입력 언어를 직접 알 수 없어서, 모를 때는 **텍스트의 첫 글자와 같은 언어로 되어 있다고 가정**한다
-  (한/영 키를 이 프로그램으로 누른 뒤에는 따라간다). 이모지와 그 밖의 문자는 빠진다. iOS에서 Ctrl+V는 원래 아무 동작도 하지 않는다(붙여넣기는 Cmd+V).
+  (iPhone은 입력 언어를 키보드 LED로도 알려 주지 않는다. 한/영 키, Caps Lock, 붙여넣기는 이 프로그램이 따라간다). 이모지와 그 밖의 문자는 빠진다. iOS에서 Ctrl+V는 원래 아무 동작도 하지 않는다(붙여넣기는 Cmd+V).
 - 마우스로 화면 키보드를 누르고 싶으면 AssistiveTouch -> "화면 키보드 보기"를 켠다.
 - 구현 메모: 키보드와 마우스를 한 장치로 묶을 때 HID 리포트 맵에서 **키보드를 먼저** 선언해야 한다. 마우스가 먼저면 iOS(backboardd)가 키보드를
   보조 용도로 보고 하드웨어 키보드로 등록하지 않는다 (`Ignoring service with secondary keyboard usage`). 그러면 키는 들어가지만 화면 키보드가 남고

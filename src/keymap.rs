@@ -19,7 +19,7 @@ pub const VK_HANJA: u32 = 0x19;
 pub fn usage(ev: &KeyEvent) -> Option<u8> {
     // The Hangul / Hanja keys have no stable scan code across keyboards: use the virtual key.
     match ev.vk {
-        VK_HANGUL => return Some(0x90), // Lang1 (keys.rs sends Ctrl+Space for it instead, which iOS understands)
+        VK_HANGUL => return Some(0x90), // Lang1 (keys.rs sends a brief Caps Lock for it instead, which iOS understands)
         VK_HANJA => return Some(0x91),  // Lang2
         _ => {}
     }

@@ -32,8 +32,13 @@ enum Msg {
 const KEY_GAP: Duration = Duration::from_millis(8);
 /// Pause after switching the iPhone's input language, before typing on.
 const AFTER_SWITCH: Duration = Duration::from_millis(150);
-/// Ctrl+Space: iOS switches between its input languages (with a hardware keyboard, Korean <-> English).
-const CTRL_SPACE: [u8; 8] = [0x01, 0, 0x2C, 0, 0, 0, 0, 0];
+/// Caps Lock, pressed briefly: iOS toggles between the Latin and the other keyboard (English <-> Korean).
+/// Ctrl+Space is no use for this: it cycles through every keyboard, the emoji one included (tested on iOS 15.6).
+const CAPS_LOCK: [u8; 8] = [0, 0, 0x39, 0, 0, 0, 0, 0];
+const USAGE_CAPS_LOCK: u8 = 0x39;
+const USAGE_SPACE: u8 = 0x2C;
+/// Left and right Ctrl in the modifier byte of a keyboard report.
+const REPORT_CTRL: u8 = 0x11;
 const VK_V: u32 = 0x56;
 
 const MOD_CTRL: u8 = 0b0000_0011;
@@ -178,7 +183,7 @@ fn type_text(mouse: &BleMouse, text: &str, korean: &mut Option<bool>) -> Result<
             match *korean {
                 Some(k) if k == want => {}
                 Some(_) => {
-                    tap(mouse, CTRL_SPACE)?;
+                    tap(mouse, CAPS_LOCK)?;
                     thread::sleep(AFTER_SWITCH);
                     *korean = Some(want);
                 }
@@ -215,8 +220,10 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) -> Option<Ke
     thread::spawn(move || {
         crate::ble::init_thread();
         let mut state = KeyState::default();
-        // the iPhone's input language as far as this program can tell (Han/Eng presses and pastes go through here)
+        // the iPhone's input language as far as this program can tell: Han/Eng, Caps Lock and pastes toggle it
+        // (the iPhone does not report it, not even through the keyboard LEDs)
         let mut korean: Option<bool> = None;
+        let mut hangul_held = false;
         let release = |state: &mut KeyState| {
             if !state.is_idle() {
                 state.clear();
@@ -230,17 +237,17 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) -> Option<Ke
                         continue;
                     }
                     if ev.vk == crate::keymap::VK_HANGUL {
-                        // the Han/Eng key sends Ctrl+Space: iOS switches to the next input language
-                        if debug {
-                            eprintln!("scrcpy-ios[key]: vk=0x15 -> Ctrl+Space {} (LEDs {:?})", if ev.down { "down" } else { "up" }, mouse.leds());
+                        // the Han/Eng key is a brief Caps Lock: Korean <-> English (once per press, not on repeat)
+                        let press = ev.down && !hangul_held;
+                        hangul_held = ev.down;
+                        if !press {
+                            continue;
                         }
-                        let sent = if ev.down {
-                            korean = korean.map(|k| !k);
-                            mouse.send_key(&CTRL_SPACE).and_then(|_| mouse.send_key(&[0; 8]))
-                        } else {
-                            Ok(())
-                        };
-                        if let Err(e) = sent {
+                        if debug {
+                            eprintln!("scrcpy-ios[key]: vk=0x15 -> Caps Lock (input language believed korean={korean:?} before)");
+                        }
+                        korean = korean.map(|k| !k);
+                        if let Err(e) = tap(&mouse, CAPS_LOCK) {
                             eprintln!("scrcpy-ios: sending a key failed: {e}");
                         }
                         continue;
@@ -252,11 +259,15 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) -> Option<Ke
                         continue;
                     };
                     if debug {
-                        eprintln!("scrcpy-ios[key]: vk=0x{:02X} scan=0x{:02X} ext={} -> usage 0x{u:02X} {} (LEDs {:?})", ev.vk, ev.scan, ev.extended, if ev.down { "down" } else { "up" }, mouse.leds());
+                        eprintln!("scrcpy-ios[key]: vk=0x{:02X} scan=0x{:02X} ext={} -> usage 0x{u:02X} {}", ev.vk, ev.scan, ev.extended, if ev.down { "down" } else { "up" });
                     }
-                    if u == 0x39 && ev.down {
-                        // Caps Lock may switch the input language on the iPhone (an iOS setting): no longer known
-                        korean = None;
+                    if ev.down && !state.report()[2..].contains(&u) {
+                        if u == USAGE_CAPS_LOCK {
+                            korean = korean.map(|k| !k);
+                        } else if u == USAGE_SPACE && state.report()[0] & REPORT_CTRL != 0 {
+                            // Ctrl+Space cycles through all keyboards: where it lands is not known
+                            korean = None;
+                        }
                     }
                     if state.apply(u, ev.down) {
                         if let Err(e) = mouse.send_key(&state.report()) {

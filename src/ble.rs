@@ -8,7 +8,7 @@
 //! With `keyboard` on, a standard keyboard is added to the same HID service (report IDs 1 = mouse, 2 = keyboard).
 //! iOS caches a device's report map, so the first time this is switched the iPhone has to forget the PC and pair again.
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -89,8 +89,6 @@ pub struct BleMouse {
     kbd: Option<GattLocalCharacteristic>,
     provider: GattServiceProvider,
     subscribers: Arc<AtomicUsize>,
-    /// Keyboard LEDs as the iPhone last set them (bit 0 Num Lock, bit 1 Caps Lock, ...), `LEDS_KNOWN` once it has.
-    leds: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
     /// Serializes notifications so reports from different threads keep their order.
     send_lock: Mutex<()>,
@@ -120,8 +118,6 @@ fn add_char(
     }
     r.Characteristic()
 }
-
-const LEDS_KNOWN: u16 = 0x100;
 
 /// Whether this PC's Bluetooth can show up as a mouse / keyboard: it needs Bluetooth LE and the peripheral role.
 pub fn adapter_check() -> std::result::Result<(), String> {
@@ -208,7 +204,6 @@ impl BleMouse {
         dp.SetStaticValue(&buf(&[if keyboard { 0x01 } else { 0x00 }, 0x01])?)?; // Report Reference: mouse id, input
         report.CreateDescriptorAsync(uuid16(0x2908), &dp)?.get()?;
 
-        let leds = Arc::new(AtomicU16::new(0));
         let debug = std::env::var_os("SCRCPY_IOS_DEBUG_NAV").is_some();
         let kbd = if keyboard {
             let input = add_char(&service, 0x2A4D, P::Read | P::Notify, None)?; // keyboard input report
@@ -225,7 +220,8 @@ impl BleMouse {
             dp.SetStaticValue(&buf(&[0x02, 0x01])?)?; // Report Reference: id 2, input
             input.CreateDescriptorAsync(uuid16(0x2908), &dp)?.get()?;
 
-            // LED state (Caps Lock ...) written by the iPhone: remembered
+            // LED state written by the iPhone: only logged. It does not tell the input language (always 0 while
+            // switching Korean / English on iOS 15.6), so a paste cannot find out which language is active.
             let led_report = add_char(&service, 0x2A4D, P::Read | P::Write | P::WriteWithoutResponse, None)?;
             led_report.ReadRequested(&TypedEventHandler::new(|_s: &Option<GattLocalCharacteristic>, a: &Option<GattReadRequestedEventArgs>| {
                 if let Some(a) = a {
@@ -235,7 +231,6 @@ impl BleMouse {
                 }
                 Ok(())
             }))?;
-            let led_state = leds.clone();
             led_report.WriteRequested(&TypedEventHandler::new(move |_s: &Option<GattLocalCharacteristic>, a: &Option<GattWriteRequestedEventArgs>| {
                 if let Some(a) = a {
                     let d = a.GetDeferral()?;
@@ -243,8 +238,7 @@ impl BleMouse {
                     let value = request.Value()?;
                     if value.Length()? > 0 {
                         let byte = DataReader::FromBuffer(&value)?.ReadByte()?;
-                        let before = led_state.swap(LEDS_KNOWN | byte as u16, Ordering::SeqCst);
-                        if debug && before != (LEDS_KNOWN | byte as u16) {
+                        if debug {
                             eprintln!("scrcpy-ios[kbd]: the iPhone set the keyboard LEDs to {byte:#04x}");
                         }
                     }
@@ -298,13 +292,7 @@ impl BleMouse {
             })
         };
 
-        Ok(BleMouse { report, kbd, provider, subscribers, leds, stop, send_lock: Mutex::new(()), watchdog: Some(watchdog) })
-    }
-
-    /// Keyboard LEDs as the iPhone last set them, `None` until it has.
-    pub fn leds(&self) -> Option<u8> {
-        let v = self.leds.load(Ordering::SeqCst);
-        (v & LEDS_KNOWN != 0).then_some(v as u8)
+        Ok(BleMouse { report, kbd, provider, subscribers, stop, send_lock: Mutex::new(()), watchdog: Some(watchdog) })
     }
 
     pub fn is_connected(&self) -> bool {

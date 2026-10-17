@@ -63,7 +63,7 @@ MOUSE CONTROL over Bluetooth (optional, real press / drag; needs AssistiveTouch 
                               AssistiveTouch on.
         --keyboard            Also act as a Bluetooth keyboard: while the mirror window has focus, keys typed
                               on this PC go to the iPhone, like a Bluetooth keyboard: the
-                              on-screen keyboard hides, and the Han/Eng key (sent as Ctrl+Space) or Caps Lock
+                              on-screen keyboard hides, and the Han/Eng key (sent as Caps Lock) or Caps Lock
                               switches between Korean and English (add a Korean keyboard on the iPhone).
                               Ctrl+V types the PC clipboard on the iPhone, Hangul included.
                               Alt+Tab, Alt+F4, Alt+Enter and the Windows key stay with Windows. The first time,

@@ -11,19 +11,27 @@
 use crate::ble::{BleMouse, BUTTON_LEFT};
 use crate::gain::Gain;
 use crate::nav::{Kind, NavEvent};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_SIZE: (f64, f64) = (750.0, 1334.0);
-/// Measured: 1-8 ms gaps all give the same pointer position and none felt faster, so this is not the latency bottleneck.
+/// Gap after each homing report.
 const REPORT_GAP: Duration = Duration::from_millis(8);
+/// Gap after each report that moves the pointer to a target. Measured: 1-8 ms gaps all give the same pointer
+/// position, and a short gap keeps a drag close behind the mouse (a move takes 2-8 reports).
+const MOVE_GAP: Duration = Duration::from_millis(2);
 const HOME_REPORTS: usize = 26; // 26 x 127 units is far more than any screen
 const REHOME_AFTER_REPORTS: u32 = 300;
 const IDLE_BEFORE_REHOME: Duration = Duration::from_millis(1500);
 const SETTLE_BEFORE_PRESS: Duration = Duration::from_millis(20);
+/// The mirror window gets no release when the mouse leaves it while a button is held. A button that has been up on
+/// the PC this long without its release arriving is released here.
+const LOST_RELEASE_AFTER: Duration = Duration::from_millis(30);
+/// Wake-up interval while a button is held, to notice such a release.
+const HELD_POLL: Duration = Duration::from_millis(10);
 /// HID wheel units per wheel notch.
 const WHEEL_UNITS: i32 = 3;
 
@@ -83,58 +91,78 @@ impl Pointer {
         if self.pos.is_none() {
             out.extend(self.home());
         }
-        let tx = target.0.clamp(0.0, size.0);
-        let ty = target.1.clamp(0.0, size.1);
-        let (mut x, mut y) = self.pos(size).unwrap_or((0.0, 0.0));
-        let mut sent = 0u32;
-
-        let (steps, moved) = plan_axis(tx - x, size.0, &self.gain.steps);
-        x = (x + moved).clamp(0.0, size.0);
-        for s in steps {
-            out.push(Report { dx: s as i8, dy: 0 });
-            sent += 1;
+        while let Some(r) = self.step(target, size) {
+            out.push(r);
         }
-        let (steps, moved) = plan_axis(ty - y, size.0, &self.gain.steps);
-        y = (y + moved).clamp(0.0, size.1);
-        for s in steps {
-            out.push(Report { dx: 0, dy: s as i8 });
-            sent += 1;
-        }
-        self.pos = Some((x / size.0, y / size.1));
-        self.since_home += sent;
         out
+    }
+
+    /// The next single report toward `target`, or `None` when the pointer is there (or not homed yet).
+    /// Each report moves the axis with the longer way to go, so a diagonal move zigzags along the straight line
+    /// instead of running one axis and then the other.
+    pub fn step(&mut self, target: (f64, f64), size: (f64, f64)) -> Option<Report> {
+        let (x, y) = self.pos(size)?;
+        let dx = target.0.clamp(0.0, size.0) - x;
+        let dy = target.1.clamp(0.0, size.1) - y;
+        let sx = first_step(dx, size.0, &self.gain.steps);
+        let sy = first_step(dy, size.0, &self.gain.steps);
+        let (report, x, y) = match (sx, sy) {
+            (None, None) => return None,
+            (Some((s, d)), None) => (Report { dx: s as i8, dy: 0 }, x + d, y),
+            (None, Some((s, d))) => (Report { dx: 0, dy: s as i8 }, x, y + d),
+            (Some((s, d)), Some(_)) if dx.abs() >= dy.abs() => (Report { dx: s as i8, dy: 0 }, x + d, y),
+            (Some(_), Some((s, d))) => (Report { dx: 0, dy: s as i8 }, x, y + d),
+        };
+        self.pos = Some((x.clamp(0.0, size.0) / size.0, y.clamp(0.0, size.1) / size.1));
+        self.since_home += 1;
+        Some(report)
     }
 }
 
-/// Signed report sizes that move about `dist` pixels along one axis, and the displacement they produce.
-/// `steps` holds each size's travel as a fraction of the frame width, which is `width` pixels here.
-fn plan_axis(dist: f64, width: f64, steps_table: &[(i32, f64)]) -> (Vec<i32>, f64) {
+/// The largest report size that does not overshoot `dist` pixels along one axis (or the smallest one when that
+/// gets closer), with the signed displacement it produces; `None` when the remaining distance is at most half the
+/// smallest step (strictly less is left after rounding up, so repeated calls cannot bounce back and forth).
+/// `steps_table` holds each size's travel as a fraction of the frame width, `width` pixels here.
+fn first_step(dist: f64, width: f64, steps_table: &[(i32, f64)]) -> Option<(i32, f64)> {
     let sign = if dist < 0.0 { -1 } else { 1 };
-    let mut rest = dist.abs();
-    let mut steps = Vec::new();
-    let mut moved = 0.0;
-    for &(s, fraction) in steps_table {
-        let d = fraction * width;
-        let n = (rest / d).floor() as usize;
-        for _ in 0..n {
-            steps.push(sign * s);
+    let rest = dist.abs();
+    let found = steps_table.iter().find(|&&(_, fraction)| fraction * width <= rest).copied();
+    let (s, fraction) = match found {
+        Some(step) => step,
+        None => {
+            let smallest = steps_table[steps_table.len() - 1];
+            if rest <= smallest.1 * width / 2.0 {
+                return None;
+            }
+            smallest
         }
-        rest -= n as f64 * d;
-        moved += n as f64 * d;
-    }
-    let (s, fraction) = steps_table[steps_table.len() - 1];
-    let d = fraction * width;
-    if rest >= d / 2.0 {
-        steps.push(sign * s);
-        moved += d;
-    }
-    (steps, sign as f64 * moved)
+    };
+    Some((sign * s, sign as f64 * fraction * width))
 }
 
 /// HID wheel units for a mirror-window wheel delta. The sign is inverted relative to the plain HID mapping
 /// because that scrolled the opposite way from what the user wanted (tested on iPhone 8 / iOS 15.6).
 fn wheel_units(delta: i32) -> i8 {
     (-delta.signum() * WHEEL_UNITS).clamp(-127, 127) as i8
+}
+
+/// HID masks (left 1, right 2, middle 4) of the mouse buttons held on the PC right now, wherever the mouse is.
+#[cfg(windows)]
+fn physically_held() -> u8 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // GetAsyncKeyState reads the physical buttons; with swapped buttons the physical right one is the logical left,
+    // which is what the mirror window reports as button 1.
+    // SAFETY: plain queries of the system metrics and the asynchronous key state.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+    let (left, right) = if swapped { (VK_RBUTTON, VK_LBUTTON) } else { (VK_LBUTTON, VK_RBUTTON) };
+    (if down(left) { 1 } else { 0 }) | (if down(right) { 2 } else { 0 }) | (if down(VK_MBUTTON) { 4 } else { 0 })
+}
+
+#[cfg(not(windows))]
+fn physically_held() -> u8 {
+    0xFF
 }
 
 /// Starts the worker; send mouse events from the mirror window to the returned channel.
@@ -190,8 +218,15 @@ struct Ctx {
     pointer: Pointer,
     size: (f64, f64),
     pressed: bool,
+    /// While pressed: the latest mouse position the pointer still has to reach, one report at a time.
+    drag_target: Option<(f64, f64)>,
+    /// When that position arrived, and how many reports have gone toward it (for the debug log).
+    drag_since: Option<Instant>,
+    drag_reports: u32,
     /// HID mask of the right/middle buttons currently held.
     aux: u8,
+    /// Since when a button held here has been up on the PC (its release may have happened outside the window).
+    lost_since: Option<Instant>,
     warned: bool,
     failed: bool,
     /// Log every mouse event and the pointer estimate (SCRCPY_IOS_DEBUG_NAV=1).
@@ -199,19 +234,27 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn emit(&mut self, reports: Vec<Report>, buttons: u8) {
+    fn emit(&mut self, reports: Vec<Report>, buttons: u8, gap: Duration) {
         for r in reports {
             match self.mouse.send(buttons, r.dx, r.dy, 0) {
                 Ok(()) => self.failed = false,
                 Err(e) => {
                     if !self.failed {
                         eprintln!("scrcpy-ios: Bluetooth mouse send failed: {e}");
+                        if e.contains("timed out") {
+                            // seen when the iPhone was paired again while this PC kept the old pairing
+                            let hint = "If this keeps happening: remove the iPhone from this PC's Bluetooth devices and this PC \
+                                        from the iPhone's, restart scrcpy-ios, then pair again";
+                            eprintln!("  {hint}");
+                            #[cfg(windows)]
+                            crate::tray::warn("Bluetooth is not getting through", hint);
+                        }
                     }
                     self.failed = true;
                     return;
                 }
             }
-            thread::sleep(REPORT_GAP);
+            thread::sleep(gap);
         }
     }
 
@@ -221,8 +264,77 @@ impl Ctx {
 
     fn goto(&mut self, target: (f64, f64)) {
         let buttons = self.buttons();
+        let homing = !self.pointer.is_homed();
+        if homing {
+            let reports = self.pointer.home();
+            self.emit(reports, buttons, REPORT_GAP);
+        }
         let reports = self.pointer.goto(target, self.size);
-        self.emit(reports, buttons);
+        self.emit(reports, buttons, MOVE_GAP);
+    }
+
+    fn is_dragging(&self) -> bool {
+        self.pressed && self.drag_target.is_some()
+    }
+
+    /// Sends one report toward the latest mouse position of a drag, so that a newer position is picked up after
+    /// every report instead of after a whole move.
+    fn drag_step(&mut self) {
+        let Some(target) = self.drag_target else { return };
+        match self.pointer.step(target, self.size) {
+            Some(r) => {
+                let buttons = self.buttons();
+                self.emit(vec![r], buttons, MOVE_GAP);
+                self.drag_reports += 1;
+            }
+            None => {
+                if self.debug {
+                    if let Some(since) = self.drag_since {
+                        eprintln!("scrcpy-ios[drag]: on target {} ms after the latest move ({} reports)", since.elapsed().as_millis(), self.drag_reports);
+                    }
+                }
+                self.end_drag_move();
+            }
+        }
+    }
+
+    fn end_drag_move(&mut self) {
+        self.drag_target = None;
+        self.drag_since = None;
+        self.drag_reports = 0;
+    }
+
+    /// Lets go of buttons that are no longer held on the PC although the mirror window never reported the release
+    /// (the mouse left the window while held). A drag ends at `last`, the last position the window reported.
+    fn release_lost_buttons(&mut self, last: Option<(f64, f64)>) {
+        let held_here = self.buttons();
+        let lost = held_here & !physically_held();
+        if lost == 0 {
+            self.lost_since = None;
+            return;
+        }
+        let since = *self.lost_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < LOST_RELEASE_AFTER {
+            return;
+        }
+        self.lost_since = None;
+        if self.debug {
+            eprintln!("scrcpy-ios[nav]: buttons {lost:#x} were released outside the mirror window, releasing them on the iPhone");
+        }
+        if lost & BUTTON_LEFT != 0 {
+            let target = self.drag_target.or(last);
+            self.end_drag_move();
+            if let Some(t) = target {
+                self.goto(t);
+            }
+            self.pressed = false;
+        }
+        self.aux &= !lost;
+        let _ = self.mouse.send(self.buttons(), 0, 0, 0);
+        if lost & !BUTTON_LEFT != 0 && !self.pressed {
+            // as for a normal right/middle release: the action may have moved the pointer, re-home it
+            self.pointer = Pointer::with_gain(self.gain.clone());
+        }
     }
 
     fn handle(&mut self, e: NavEvent) {
@@ -238,17 +350,21 @@ impl Ctx {
         }
         match e.kind {
             Kind::Down => {
+                self.end_drag_move();
                 self.goto(target);
                 thread::sleep(SETTLE_BEFORE_PRESS);
                 self.pressed = true;
                 let _ = self.mouse.send(self.buttons(), 0, 0, 0);
             }
             Kind::Move => {
+                // the worker loop moves toward it one report at a time (drag_step)
                 if self.pressed {
-                    self.goto(target);
+                    self.drag_target = Some(target);
+                    self.drag_since = Some(Instant::now());
                 }
             }
             Kind::Up => {
+                self.end_drag_move();
                 if self.pressed {
                     self.goto(target);
                 }
@@ -288,8 +404,13 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
         mouse,
         pointer: Pointer::with_gain(gain.clone()),
         gain,
-        size: DEFAULT_SIZE, pressed: false,
+        size: DEFAULT_SIZE,
+        pressed: false,
+        drag_target: None,
+        drag_since: None,
+        drag_reports: 0,
         aux: 0,
+        lost_since: None,
         warned: false,
         failed: false,
         debug,
@@ -298,10 +419,21 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
     let mut last_activity = Instant::now();
 
     loop {
-        let first = match rx.recv_timeout(Duration::from_millis(400)) {
-            Ok(e) => Some(e),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
+        // During a drag the pointer is still on its way: only look for newer events, then send the next report.
+        let dragging = ctx.is_dragging();
+        let first = if dragging {
+            match rx.try_recv() {
+                Ok(e) => Some(e),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        } else {
+            let held = ctx.pressed || ctx.aux != 0;
+            match rx.recv_timeout(if held { HELD_POLL } else { Duration::from_millis(400) }) {
+                Ok(e) => Some(e),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         };
 
         if control.calibrating.load(Ordering::SeqCst) {
@@ -309,6 +441,7 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
             while rx.try_recv().is_ok() {}
             ctx.pointer = Pointer::with_gain(ctx.gain.clone());
             ctx.pressed = false;
+            ctx.end_drag_move();
             ctx.aux = 0;
             continue;
         }
@@ -322,6 +455,7 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
             // The iPhone's pointer may have moved while it was away: forget the position, re-home on return.
             ctx.pointer = Pointer::with_gain(ctx.gain.clone());
             ctx.pressed = false;
+            ctx.end_drag_move();
             ctx.aux = 0;
             if first.is_some() && !ctx.warned {
                 eprintln!("scrcpy-ios: iPhone is not connected over Bluetooth yet; mouse input is ignored");
@@ -330,15 +464,20 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
             continue;
         }
         ctx.warned = false;
+        ctx.release_lost_buttons(last_target);
 
         let Some(first) = first else {
+            if dragging {
+                ctx.drag_step();
+                continue;
+            }
             // Idle: home as soon as connected, and re-home now and then to cancel dead-reckoning drift.
             if !ctx.pointer.is_homed() {
                 let reports = ctx.pointer.home();
-                ctx.emit(reports, 0);
+                ctx.emit(reports, 0, REPORT_GAP);
             } else if !ctx.pressed && ctx.pointer.needs_rehome() && last_activity.elapsed() > IDLE_BEFORE_REHOME {
                 let reports = ctx.pointer.home();
-                ctx.emit(reports, 0);
+                ctx.emit(reports, 0, REPORT_GAP);
                 if let Some(t) = last_target {
                     ctx.goto(t);
                 }
@@ -351,6 +490,9 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
             ctx.handle(e);
         }
         last_activity = Instant::now();
+        if ctx.is_dragging() {
+            ctx.drag_step();
+        }
     }
 }
 
@@ -421,6 +563,54 @@ mod tests {
         for r in p.goto((700.0, 1200.0), SIZE).iter().chain(p.goto((20.0, 30.0), SIZE).iter()) {
             assert!(r.dx == 0 || r.dy == 0);
         }
+    }
+
+    #[test]
+    fn a_diagonal_move_alternates_axes_instead_of_one_axis_then_the_other() {
+        let mut p = Pointer::new();
+        p.home();
+        let r = p.goto((400.0, 400.0), SIZE);
+        assert!(r.len() >= 2);
+        assert!(r[0].dx != 0 && r[1].dy != 0, "first reports: {:?}", &r[..2]);
+    }
+
+    #[test]
+    fn step_by_step_reaches_the_same_place_as_goto_and_then_stops() {
+        let mut a = Pointer::new();
+        let mut b = Pointer::new();
+        a.home();
+        b.home();
+        let target = (523.0, 911.0);
+        let n = a.goto(target, SIZE).len();
+        let mut m = 0;
+        while b.step(target, SIZE).is_some() {
+            m += 1;
+            assert!(m < 100, "step does not settle");
+        }
+        assert_eq!(n, m);
+        assert_eq!(a.pos(SIZE), b.pos(SIZE));
+        assert!(b.step(target, SIZE).is_none());
+    }
+
+    #[test]
+    fn goto_settles_for_any_target_and_retargeting_mid_way() {
+        let mut p = Pointer::new();
+        p.home();
+        for i in 0..400 {
+            let target = ((i * 37 % 751) as f64 + 0.25 * (i % 4) as f64, (i * 91 % 1335) as f64 + 0.5);
+            // a drag changes its mind after a few reports
+            for _ in 0..(i % 3) {
+                p.step(target, SIZE);
+            }
+            let r = p.goto(((i * 53 % 751) as f64, (i * 29 % 1335) as f64), SIZE);
+            assert!(r.len() < 60, "{} reports for one move", r.len());
+        }
+    }
+
+    #[test]
+    fn step_needs_a_homed_pointer() {
+        let mut p = Pointer::new();
+        assert!(p.step((100.0, 100.0), SIZE).is_none());
     }
 
     #[test]

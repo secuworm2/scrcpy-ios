@@ -3,25 +3,76 @@
 //! A low-level keyboard hook sees every key before Windows delivers it. Keys that are forwarded are swallowed so
 //! that Windows (and UxPlay's window) do not also act on them; window management shortcuts are left alone
 //! (see `keymap::route`). The hook callback only queues the event: a second thread talks to Bluetooth.
+//! Ctrl+V types the PC clipboard on the iPhone (see paste.rs).
 
 use crate::ble::BleMouse;
 use crate::keymap::{route, usage, KeyEvent, KeyState, Route};
+use crate::paste::Lang;
 use crate::pointer::Control;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, SetWindowsHookExW, HC_ACTION, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 enum Msg {
     Key(KeyEvent),
     ReleaseAll,
+    /// Type the text on the PC clipboard.
+    Paste,
+}
+
+/// Hold and gap of each typed key while pasting.
+const KEY_GAP: Duration = Duration::from_millis(8);
+/// Pause after switching the iPhone's input language, before typing on.
+const AFTER_SWITCH: Duration = Duration::from_millis(150);
+/// Ctrl+Space: iOS switches between its input languages (with a hardware keyboard, Korean <-> English).
+const CTRL_SPACE: [u8; 8] = [0x01, 0, 0x2C, 0, 0, 0, 0, 0];
+const VK_V: u32 = 0x56;
+
+const MOD_CTRL: u8 = 0b0000_0011;
+#[cfg(test)]
+const MOD_SHIFT: u8 = 0b0000_1100;
+const MOD_ALT: u8 = 0b0011_0000;
+
+/// Modifier keys held on the PC, as seen by the hook. Windows' own key state (GetAsyncKeyState) cannot be used:
+/// a key the hook swallows, as it does with every key sent to the iPhone, never reaches it.
+static MODS: AtomicU8 = AtomicU8::new(0);
+
+/// `mods` after the press or release of `vk` (left/right Ctrl, Shift and Alt each have a bit).
+fn update_mods(mods: u8, vk: u32, down: bool) -> u8 {
+    let bit = match vk {
+        0xA2 => 0b0000_0001, // left Ctrl
+        0xA3 => 0b0000_0010, // right Ctrl
+        0xA0 => 0b0000_0100, // left Shift
+        0xA1 => 0b0000_1000, // right Shift
+        0xA4 => 0b0001_0000, // left Alt
+        0xA5 => 0b0010_0000, // right Alt
+        _ => return mods,
+    };
+    if down {
+        mods | bit
+    } else {
+        mods & !bit
+    }
+}
+
+/// Lets other parts of the program (the tray menu) ask for a paste.
+#[derive(Clone)]
+pub struct Keys {
+    tx: Sender<Msg>,
+}
+
+impl Keys {
+    pub fn paste_clipboard(&self) {
+        let _ = self.tx.send(Msg::Paste);
+    }
 }
 
 struct Hook {
@@ -47,11 +98,6 @@ fn mirror_has_focus(pid: u32) -> bool {
     }
 }
 
-fn is_down(vk: u16) -> bool {
-    // SAFETY: plain query of the asynchronous key state.
-    unsafe { GetAsyncKeyState(vk as i32) < 0 }
-}
-
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         if let Some(h) = HOOK.get() {
@@ -62,11 +108,21 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
             if (down || up) && !injected {
+                // the modifiers held before this key, then this key's own effect on them
+                let mods = MODS.load(Ordering::SeqCst);
+                MODS.store(update_mods(mods, kb.vkCode, down), Ordering::SeqCst);
                 let passed_before = h.passed.lock().map(|mut p| up && p.remove(&kb.vkCode)).unwrap_or(false);
                 if !passed_before && mirror_has_focus(h.pid) {
-                    let alt = is_down(0x12); // VK_MENU
-                    let ctrl = is_down(0x11); // VK_CONTROL
+                    let alt = mods & MOD_ALT != 0 || kb.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                    let ctrl = mods & MOD_CTRL != 0;
                     match route(kb.vkCode, alt, ctrl) {
+                        // Ctrl+V (also with Shift) pastes the PC clipboard: on iOS Ctrl+V does nothing (paste is Cmd+V)
+                        Route::Forward if down && kb.vkCode == VK_V && ctrl && !alt => {
+                            if let Ok(tx) = h.tx.lock() {
+                                let _ = tx.send(Msg::Paste);
+                            }
+                            return LRESULT(1);
+                        }
                         Route::Forward => {
                             let ev = KeyEvent {
                                 vk: kb.vkCode,
@@ -97,11 +153,49 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     CallNextHookEx(None, code, wparam, lparam)
 }
 
+fn tap(mouse: &BleMouse, report: [u8; 8]) -> Result<(), String> {
+    mouse.send_key(&report)?;
+    thread::sleep(KEY_GAP);
+    mouse.send_key(&[0; 8])?;
+    thread::sleep(KEY_GAP);
+    Ok(())
+}
+
+/// Types `text` on the iPhone. `korean` is what its input language is believed to be (`None`: not known) and is
+/// kept up to date; when it is not known, the iPhone is assumed to be in the language the text starts with.
+fn type_text(mouse: &BleMouse, text: &str, korean: &mut Option<bool>) -> Result<(), String> {
+    let (strokes, skipped) = crate::paste::strokes(text);
+    if skipped > 0 {
+        eprintln!("scrcpy-ios: pasting: {skipped} characters cannot be typed (emoji, other scripts) and were left out");
+    }
+    for s in strokes {
+        let want = match s.lang {
+            Lang::Hangul => Some(true),
+            Lang::Latin => Some(false),
+            Lang::Any => None,
+        };
+        if let Some(want) = want {
+            match *korean {
+                Some(k) if k == want => {}
+                Some(_) => {
+                    tap(mouse, CTRL_SPACE)?;
+                    thread::sleep(AFTER_SWITCH);
+                    *korean = Some(want);
+                }
+                None => *korean = Some(want),
+            }
+        }
+        tap(mouse, [if s.shift { 0x02 } else { 0 }, 0, s.usage, 0, 0, 0, 0, 0])?;
+    }
+    Ok(())
+}
+
 /// Starts forwarding keys of the window that belongs to process `pid`.
-pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
+pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) -> Option<Keys> {
     let (tx, rx) = mpsc::channel();
+    let handle = Keys { tx: tx.clone() };
     if HOOK.set(Hook { pid, tx: Mutex::new(tx), passed: Mutex::new(HashSet::new()) }).is_err() {
-        return;
+        return None;
     }
 
     // The hook lives on a thread with a message loop.
@@ -121,6 +215,8 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
     thread::spawn(move || {
         crate::ble::init_thread();
         let mut state = KeyState::default();
+        // the iPhone's input language as far as this program can tell (Han/Eng presses and pastes go through here)
+        let mut korean: Option<bool> = None;
         let release = |state: &mut KeyState| {
             if !state.is_idle() {
                 state.clear();
@@ -136,10 +232,11 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
                     if ev.vk == crate::keymap::VK_HANGUL {
                         // the Han/Eng key sends Ctrl+Space: iOS switches to the next input language
                         if debug {
-                            eprintln!("scrcpy-ios[key]: vk=0x15 -> Ctrl+Space {}", if ev.down { "down" } else { "up" });
+                            eprintln!("scrcpy-ios[key]: vk=0x15 -> Ctrl+Space {} (LEDs {:?})", if ev.down { "down" } else { "up" }, mouse.leds());
                         }
                         let sent = if ev.down {
-                            mouse.send_key(&[0x01, 0, 0x2C, 0, 0, 0, 0, 0]).and_then(|_| mouse.send_key(&[0; 8]))
+                            korean = korean.map(|k| !k);
+                            mouse.send_key(&CTRL_SPACE).and_then(|_| mouse.send_key(&[0; 8]))
                         } else {
                             Ok(())
                         };
@@ -155,7 +252,11 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
                         continue;
                     };
                     if debug {
-                        eprintln!("scrcpy-ios[key]: vk=0x{:02X} scan=0x{:02X} ext={} -> usage 0x{u:02X} {}", ev.vk, ev.scan, ev.extended, if ev.down { "down" } else { "up" });
+                        eprintln!("scrcpy-ios[key]: vk=0x{:02X} scan=0x{:02X} ext={} -> usage 0x{u:02X} {} (LEDs {:?})", ev.vk, ev.scan, ev.extended, if ev.down { "down" } else { "up" }, mouse.leds());
+                    }
+                    if u == 0x39 && ev.down {
+                        // Caps Lock may switch the input language on the iPhone (an iOS setting): no longer known
+                        korean = None;
                     }
                     if state.apply(u, ev.down) {
                         if let Err(e) = mouse.send_key(&state.report()) {
@@ -164,6 +265,24 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
                     }
                 }
                 Ok(Msg::ReleaseAll) => release(&mut state),
+                Ok(Msg::Paste) => {
+                    if control.is_calibrating() || !mouse.is_connected() {
+                        eprintln!("scrcpy-ios: cannot paste: the iPhone is not connected over Bluetooth");
+                        continue;
+                    }
+                    release(&mut state);
+                    match crate::paste::clipboard_text() {
+                        Some(text) if !text.is_empty() => {
+                            if debug {
+                                eprintln!("scrcpy-ios[key]: pasting {} characters, input believed korean={korean:?}", text.chars().count());
+                            }
+                            if let Err(e) = type_text(&mouse, &text, &mut korean) {
+                                eprintln!("scrcpy-ios: pasting failed: {e}");
+                            }
+                        }
+                        _ => println!("scrcpy-ios: the clipboard has no text to paste"),
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     // focus moved to another window while keys were held: let go of them on the iPhone
                     if !state.is_idle() && !mirror_has_focus(pid) {
@@ -174,4 +293,24 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) {
             }
         }
     });
+    Some(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_are_tracked_per_side() {
+        let mut m = 0;
+        m = update_mods(m, 0xA2, true); // left Ctrl down
+        m = update_mods(m, 0xA1, true); // right Shift down
+        assert!(m & MOD_CTRL != 0 && m & MOD_SHIFT != 0 && m & MOD_ALT == 0);
+        m = update_mods(m, 0x56, true); // V does not change them
+        m = update_mods(m, 0xA2, false);
+        assert!(m & MOD_CTRL == 0 && m & MOD_SHIFT != 0);
+        m = update_mods(m, 0xA3, true); // right Ctrl
+        m = update_mods(m, 0xA2, false); // releasing the left one keeps the right one
+        assert!(m & MOD_CTRL != 0);
+    }
 }

@@ -14,9 +14,16 @@ scrcpy-ios.exe
 ```
 
 1. PC와 iPhone을 **같은 Wi-Fi**에 연결한다 (게스트망/AP 격리 제외).
-2. `scrcpy-ios.exe` 실행. Windows 방화벽 팝업이 뜨면 **개인 네트워크 허용**.
+2. `scrcpy-ios.exe` 실행(더블클릭). Windows 방화벽 팝업이 뜨면 **개인 네트워크 허용**.
 3. iPhone에서 화면 아래를 위로 쓸어 **제어 센터 -> 화면 미러링 -> `scrcpy-ios`** 선택.
 4. 미러링 중에는 iPhone 화면이 켜져 있어야 한다. 설정 -> 디스플레이 및 밝기 -> 자동 잠금을 길게/안 함으로 둔다.
+
+옵션 없이(더블클릭으로) 실행하면 Bluetooth 마우스와 키보드가 켜지고, 콘솔 창 없이 **트레이 아이콘**으로 동작한다.
+- 아이콘의 점: 회색=Bluetooth 대기, 주황=Bluetooth 연결, 초록=미러링 중, 파랑=포인터 보정 중. 마우스를 올리면 상태가 보이고, 연결이 바뀌면 알림이 뜬다.
+- 왼쪽 클릭: 미러링 창을 앞으로. 오른쪽 클릭 메뉴: PC 클립보드 붙여넣기, 포인터 보정, **이 PC 점검**, 로그 열기, 재시작, 종료.
+- 로그는 `%LOCALAPPDATA%\scrcpy-ios\scrcpy-ios.log`에 남는다. 콘솔에서 옵션을 주어 실행하면 지금처럼 콘솔에 출력된다(트레이는 `--no-tray`로 끔).
+- 처음 실행해서 포인터 보정값이 없으면, 미러링과 Bluetooth가 연결되는 대로 자동으로 보정한다(약 1분).
+- 미러링 창은 처음 뜰 때 화면 높이의 90 % 크기로 왼쪽에 놓인다(`--no-fit`으로 끔).
 
 옵션은 `scrcpy-ios.exe --help` 참고. 자주 쓰는 것:
 
@@ -27,7 +34,12 @@ scrcpy-ios.exe
 | `--software` | 하드웨어 디코드가 안 될 때 소프트웨어 디코드 |
 | `--sync` | 오디오/영상 동기화 켬 (지연 증가) |
 | `--ble-mouse` | iPhone을 Bluetooth 마우스로 제어 (아래) |
+| `--keyboard` | `--ble-mouse`와 함께: PC 키보드 입력과 클립보드 붙여넣기 |
 | `--calibrate` | `--ble-mouse`와 함께: 포인터 이동량을 자동 측정해 저장 |
+| `--doctor` | 이 PC의 흔한 문제(Bonjour, Wi-Fi 패킷 통합, 가상 어댑터, 방화벽, Bluetooth)를 점검하고 종료 |
+| `--no-tray` | 트레이 아이콘 없이 실행 |
+| `--no-fit` | 미러링 창 크기를 화면에 맞추지 않음 |
+| `--no-reannounce` | Bonjour 등록 감시(목록에서 사라지면 자동 재시작)를 끔 |
 | `-- <args>` | 나머지는 UxPlay로 그대로 전달 |
 
 Alt+Enter 로 전체 화면 전환.
@@ -39,15 +51,18 @@ PC를 iPhone에 **Bluetooth 마우스**로 보여 주고, 미러링 창 위의 �
 우클릭과 휠 클릭은 iPhone의 버튼으로 전달되어 홈, 앱 전환기 같은 동작에 연결할 수 있다.
 
 **1회 설정**
-1. `scrcpy-ios.exe --ble-mouse` 로 실행한다.
+1. `scrcpy-ios.exe` 를 옵션 없이 실행한다 (또는 `--ble-mouse`).
 2. iPhone 설정 -> Bluetooth에서 이 PC 이름(`WIN-...`)을 눌러 페어링한다. 이후에는 약 1초 만에 자동으로 다시 연결된다.
 3. 설정 -> 손쉬운 사용 -> 터치 -> **AssistiveTouch**를 켜고 "포인터 장치"를 사용한다. "터치 제스처 수행"도 켜 둔다.
-4. 미러링을 시작한 뒤 **`scrcpy-ios.exe --ble-mouse --calibrate`** 를 한 번 실행한다 (1~2분). 포인터가 이동하는 거리를 미러링 창 캡처로 자동 측정해서
-   `%LOCALAPPDATA%\scrcpy-ios\pointer-gain.txt`에 저장하고, 이후에는 `--calibrate` 없이도 이 값을 쓴다.
+4. 포인터를 보정한다 (1~2분). 처음 실행이면 자동으로 하고, 다시 하려면 트레이 메뉴 **Calibrate pointer**(또는 `--ble-mouse --calibrate`).
+   포인터가 이동하는 거리를 미러링 창 캡처로 자동 측정해서 `%LOCALAPPDATA%\scrcpy-ios\pointer-gain.txt`에 저장하고, 이후에는 이 값을 쓴다.
    - 보정 중에는 창을 최소화하거나 크기를 바꾸지 말고, iPhone과 마우스를 만지지 않는다. 다른 창이 덮어도 괜찮다.
    - iPhone은 **밝고 움직임 없는 화면**(설정 목록, 빈 메모 등)에 둔다. 포인터가 보여야 측정된다.
    - **추적 감도 슬라이더**(손쉬운 사용 -> 터치 -> AssistiveTouch)를 바꾸면 이동량이 크게 달라지므로 다시 보정한다. 보정하지 않으면 클릭이 수 cm씩 어긋난다.
 5. (선택) AssistiveTouch -> 장치 -> 이 PC -> 추가 버튼에서 **우클릭(버튼 2)** 과 **휠 클릭(버튼 3)** 에 홈, 앱 전환기 등을 지정한다.
+
+드래그 중에는 리포트를 하나 보낼 때마다 최신 마우스 위치로 다시 계획하고 x/y를 번갈아 움직여, 대각선이 계단 모양 없이 따라간다.
+버튼을 누른 채 미러링 창 밖으로 나가서 떼도 PC의 실제 버튼 상태를 보고 iPhone의 손가락을 뗀다.
 
 **한계**
 - 지연의 대부분은 AirPlay 영상 경로(약 200 ms)에서 생긴다. 입력 쪽(Bluetooth)은 수 ms 수준이라 줄여도 체감이 달라지지 않았다. 추적 감도를 올려도 지연은 그대로다.
@@ -63,6 +78,9 @@ iPhone은 일반 블루투스 키보드처럼 다루므로 화면 키보드가 �
 - **처음 한 번**: iPhone 설정 -> Bluetooth에서 `WIN-...` 항목을 모두 지우고(내 기기, 다른 기기 양쪽) Bluetooth를 껐다 켠 뒤, **두 번째** `WIN-...` 항목(BLE)으로 다시 페어링한다. iPhone이 키보드 구성을 기억하기 때문이다.
   페어링 후 키 입력이나 마우스가 안 되고 프로그램이 `sending over Bluetooth timed out`을 출력하면, PC의 Bluetooth 설정에서 iPhone 항목을 지우고 프로그램을 다시 실행한 뒤 다시 페어링한다.
 - 한/영 키는 Ctrl+Space(iOS의 입력 언어 전환)로 보낸다. Alt+Tab, Alt+F4, Alt+Enter(전체 화면), Windows 키는 Windows가 그대로 쓴다.
+- **Ctrl+V**(또는 트레이 메뉴)로 **PC 클립보드의 글자를 iPhone에 입력**한다. 한글은 자모로 풀어 두벌식 키로 치고 iPhone이 다시 조합한다.
+  영어와 한글이 섞여 있으면 중간에 입력 언어를 바꾼다. 이 프로그램은 iPhone의 현재 입력 언어를 직접 알 수 없어서, 모를 때는 **텍스트의 첫 글자와 같은 언어로 되어 있다고 가정**한다
+  (한/영 키를 이 프로그램으로 누른 뒤에는 따라간다). 이모지와 그 밖의 문자는 빠진다. iOS에서 Ctrl+V는 원래 아무 동작도 하지 않는다(붙여넣기는 Cmd+V).
 - 마우스로 화면 키보드를 누르고 싶으면 AssistiveTouch -> "화면 키보드 보기"를 켠다.
 - 구현 메모: 키보드와 마우스를 한 장치로 묶을 때 HID 리포트 맵에서 **키보드를 먼저** 선언해야 한다. 마우스가 먼저면 iOS(backboardd)가 키보드를
   보조 용도로 보고 하드웨어 키보드로 등록하지 않는다 (`Ignoring service with secondary keyboard usage`). 그러면 키는 들어가지만 화면 키보드가 남고
@@ -94,6 +112,7 @@ scrcpy-ios.exe --touch --wda-bundle com.facebook.WebDriverAgentRunner.xctrunner.
 
 ## 문제 해결
 
+- 먼저 **`scrcpy-ios.exe --doctor`**(또는 트레이 메뉴 "Check this PC")로 아래 항목을 자동 점검한다.
 - **iPhone에 이름이 안 보임**: 방화벽(개인 네트워크 허용), 같은 Wi-Fi인지, 공유기의 클라이언트 격리 여부, 백신 차단 확인. 아래 세 가지도 흔한 원인이다.
 - **Intel Wi-Fi 카드의 "패킷 통합"(Packet Coalescing)**: 켜져 있으면 iPhone이 보내는 멀티캐스트(mDNS) 질의가 PC에 도착하지 않아 목록에 안 뜨거나 늦게 뜬다.
   장치 관리자 -> Wi-Fi 어댑터 -> 고급 -> "패킷 통합"을 사용 안 함으로 바꾼다 (관리자 PowerShell: `Set-NetAdapterAdvancedProperty -Name 'Wi-Fi' -DisplayName '패킷 통합' -DisplayValue '비활성화함'`).
@@ -128,8 +147,9 @@ powershell -File scripts/package.ps1      # -> dist/scrcpy-ios/
 
 - `src/main.rs` : UxPlay를 실행하는 런처 (프로토콜은 구현하지 않고 UxPlay를 그대로 사용)
 - `src/ble.rs`, `src/pointer.rs`, `src/gain.rs`, `src/calibrate.rs`, `src/capture.rs` : Bluetooth 마우스/키보드(HID), 포인터 위치 계산, 이동량 표, 자동 보정, 미러링 창 캡처
-- `src/keys.rs`, `src/keymap.rs` : PC 키보드 후킹과 HID 키 변환
+- `src/keys.rs`, `src/keymap.rs`, `src/paste.rs` : PC 키보드 후킹과 HID 키 변환, 클립보드 붙여넣기(한글 두벌식 분해)
 - `src/watchdog.rs` : Bonjour 등록 감시와 가상 어댑터 안내
+- `src/tray.rs`, `src/doctor.rs`, `src/window.rs` : 트레이 아이콘과 메뉴, 환경 점검, 미러링 창 크기/제목
 - `src/touch.rs`, `src/wda.rs`, `src/tools.rs` : WebDriverAgent 방식 터치
 - `scripts/package.ps1` : 런처 + UxPlay + 필요한 DLL/GStreamer 플러그인을 한 폴더로 패키징
 - `third_party/uxplay` : UxPlay 소스 (GPL-3.0, FDH2/UxPlay)

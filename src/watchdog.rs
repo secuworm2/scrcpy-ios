@@ -36,7 +36,7 @@ fn is_registered(name: &str) -> Option<bool> {
     Some(out.contains(name))
 }
 
-fn kill_process(pid: u32) {
+pub fn kill_process(pid: u32) {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
     let _ = quiet(&mut cmd).status();

@@ -29,8 +29,9 @@ done
   echo
   echo "scrcpy-ios (launcher)  GPL-3.0-or-later   see LICENSE"
   echo "UxPlay 1.74            GPL-3.0            https://github.com/FDH2/UxPlay"
-  echo "  (modified: renderers/audio_renderer.c - AAC decoder fallback, libav no longer required at startup;"
-  echo "   corresponding source is published with scrcpy-ios)"
+  echo "  (modified at commit 4e95a9e with the patches in scrcpy-ios's patches/ folder: an AAC decoder fallback"
+  echo "   so libav is no longer required at startup, and mouse events on the video window printed for the"
+  echo "   launcher. Source: https://github.com/secuworm2/scrcpy-ios, scripts/setup-uxplay.sh)"
   echo
   if [ -f "$DIST/tools/ios.exe" ]; then
     echo "go-ios                 MIT                https://github.com/danielpaulus/go-ios   (tools/ios.exe, used by --touch)"

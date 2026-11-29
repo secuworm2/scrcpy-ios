@@ -27,10 +27,13 @@ iOS 17+ have not been tested yet.
 Requirements: Windows 10/11 x64, Apple Bonjour (comes with iTunes or "Bonjour Print Services for Windows"), and for
 control a Bluetooth adapter that supports the Bluetooth LE peripheral role.
 
-1. Connect the PC and the iPhone to the **same Wi-Fi** (not a guest network or one with client isolation).
-2. Run `scrcpy-ios.exe`. If Windows Firewall asks, allow it on **private networks**.
-3. On the iPhone, open **Control Center → Screen Mirroring** and choose **scrcpy-ios**.
-4. Keep the iPhone screen on while mirroring (Settings → Display & Brightness → Auto-Lock → Never, or a long time).
+1. Download `scrcpy-ios-<version>-windows-x64.zip` from [Releases](https://github.com/secuworm2/scrcpy-ios/releases)
+   and unzip it anywhere. Keep the folder together: `scrcpy-ios.exe` runs the `uxplay` folder next to it.
+2. Connect the PC and the iPhone to the **same Wi-Fi** (not a guest network or one with client isolation).
+3. Run `scrcpy-ios.exe`. The file is not code-signed, so Windows SmartScreen may warn the first time: choose
+   **More info → Run anyway**. If Windows Firewall asks, allow it on **private networks**.
+4. On the iPhone, open **Control Center → Screen Mirroring** and choose **scrcpy-ios**.
+5. Keep the iPhone screen on while mirroring (Settings → Display & Brightness → Auto-Lock → Never, or a long time).
 
 Started without options, the program runs from a **tray icon** with no console window, and Bluetooth mouse and
 keyboard control are on.

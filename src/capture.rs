@@ -8,12 +8,12 @@ use crate::calibrate::{Image, Screen};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    ClientToScreen, ScreenToClient, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumWindows, GetClientRect, GetCursorPos, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
 
 /// PW_RENDERFULLCONTENT: also captures windows drawn by DirectX / the compositor.
@@ -57,6 +57,20 @@ pub fn client_size(hwnd: HWND) -> Option<(i32, i32)> {
     // SAFETY: `r` is a valid RECT for the call to fill in.
     unsafe { GetClientRect(hwnd, &mut r).ok()? };
     Some((r.right - r.left, r.bottom - r.top))
+}
+
+/// The mouse cursor in client-area pixels of `hwnd` (it may lie outside), with the client area's size.
+pub fn cursor_in_client(hwnd: HWND) -> Option<((f64, f64), (f64, f64))> {
+    let (cw, ch) = client_size(hwnd)?;
+    let mut p = POINT::default();
+    // SAFETY: `p` is a valid POINT for both calls to fill in.
+    unsafe {
+        GetCursorPos(&mut p).ok()?;
+        if !ScreenToClient(hwnd, &mut p).as_bool() {
+            return None;
+        }
+    }
+    Some(((p.x as f64, p.y as f64), (cw as f64, ch as f64)))
 }
 
 pub struct WindowShot {

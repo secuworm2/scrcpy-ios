@@ -677,6 +677,8 @@ fn main() -> ExitCode {
     }
 
     // With touch on, UxPlay's stdout carries the mouse events; everything else is passed through.
+    #[cfg(windows)]
+    let uxplay_pid = child.id();
     let reader = touch_tx.take().zip(child.stdout.take()).map(|(tx, out)| {
         thread::spawn(move || {
             let mut out = BufReader::new(out);
@@ -685,7 +687,18 @@ fn main() -> ExitCode {
                 let line = String::from_utf8_lossy(&buf).trim_end().to_string();
                 buf.clear();
                 match nav::parse_line(&line) {
-                    Some(ev) => {
+                    #[allow(unused_mut)]
+                    Some(mut ev) => {
+                        // The position UxPlay reports is only right while the window is exactly as large as the
+                        // video, so it is taken from the cursor instead; the event says what happened and how
+                        // large the video frame is.
+                        #[cfg(windows)]
+                        if let Some((x, y)) = ev.size.and_then(|frame| {
+                            let (cursor, client) = capture::cursor_in_client(capture::find_window(uxplay_pid)?)?;
+                            nav::video_point(cursor, client, (frame.0 as f64, frame.1 as f64))
+                        }) {
+                            (ev.x, ev.y) = (x, y);
+                        }
                         let _ = tx.send(ev);
                     }
                     None if nav::is_nav_line(&line) => {}

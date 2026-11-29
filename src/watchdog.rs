@@ -36,12 +36,17 @@ fn is_registered(name: &str) -> Option<bool> {
     Some(lists_instance(&out, name))
 }
 
-/// Whether `dns-sd -B _airplay._tcp` output lists the instance `name` exactly (not just a name that contains it,
-/// such as another PC's "scrcpy-ios 2"). A line reads `<time> Add <flags> <if> local. _airplay._tcp. <name>`.
+/// Whether `dns-sd -B _airplay._tcp` output lists this receiver: UxPlay registers `name@<computer name>` (or just
+/// `name` with its -nh option). Another receiver whose name merely contains `name`, such as another PC's
+/// "scrcpy-ios 2", does not count. A line reads `<time> Add <flags> <if> local. _airplay._tcp. <instance>`.
 fn lists_instance(out: &str, name: &str) -> bool {
+    let with_host = format!("{name}@");
     out.lines().any(|line| {
         line.split_whitespace().nth(1) == Some("Add")
-            && line.split_once("_airplay._tcp.").is_some_and(|(_, rest)| rest.trim() == name)
+            && line.split_once("_airplay._tcp.").is_some_and(|(_, rest)| {
+                let instance = rest.trim();
+                instance == name || instance.starts_with(&with_host)
+            })
     })
 }
 
@@ -126,11 +131,18 @@ mod tests {
     // what `dns-sd -B _airplay._tcp local` printed for a registered service
     const OUT: &str = "Browsing for _airplay._tcp.local\n\
 Timestamp     A/R Flags if Domain                    Service Type              Instance Name\n\
-19:50:44.066  Add     3 80 local.                    _airplay._tcp.            scrcpy-ios 2\n\
+19:50:44.066  Add     3 80 local.                    _airplay._tcp.            scrcpy-ios 2@OTHER-PC\n\
 19:50:44.066  Add     2 21 local.                    _airplay._tcp.            Living Room TV\n";
 
     #[test]
-    fn only_the_exact_instance_name_counts() {
+    fn uxplay_s_name_at_hostname_counts() {
+        // what UxPlay registers by default: the name, '@', the computer name
+        let out = "19:50:44.066  Add     2 21 local.                    _airplay._tcp.            scrcpy-ios@DESKTOP-1\n";
+        assert!(lists_instance(out, "scrcpy-ios"));
+    }
+
+    #[test]
+    fn only_this_name_counts() {
         assert!(lists_instance(OUT, "scrcpy-ios 2"));
         assert!(lists_instance(OUT, "Living Room TV"));
         assert!(!lists_instance(OUT, "scrcpy-ios"), "another PC's \"scrcpy-ios 2\" is not this one");

@@ -53,7 +53,7 @@ struct Blob {
 }
 
 /// Pixels that differ from the previous picture by more than this (largest channel) belong to a moved pointer.
-const DIFF_THRESHOLD: i32 = 30;
+const DIFF_THRESHOLD: i32 = 18;
 const MAX_REPORTS: usize = 400;
 const HOME_REPORTS: usize = 26;
 

@@ -38,7 +38,10 @@ fn problem(text: impl Into<String>, fix: impl Into<String>) -> Finding {
 }
 
 /// One PowerShell run that prints `key=value` lines; all queries are read-only.
+/// The output is UTF-8: by default PowerShell writes the console code page (CP949 on Korean Windows), which garbles
+/// adapter names such as "이더넷" and paths with non-ASCII folder names.
 const PROBE: &str = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
 $s = Get-Service -Name 'Bonjour Service'
 if ($s) { "bonjour=" + $s.Status } else { "bonjour=missing" }

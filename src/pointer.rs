@@ -282,6 +282,9 @@ impl Ctx {
                         }
                     }
                     self.failed = true;
+                    // The position estimate already counts the reports that were not sent: forget it, so the
+                    // pointer is homed again instead of every later click landing off by the missing distance.
+                    self.pointer = Pointer::with_gain(self.gain.clone());
                     return;
                 }
             }
@@ -296,6 +299,11 @@ impl Ctx {
     fn goto(&mut self, target: (f64, f64)) {
         let buttons = self.buttons();
         let homing = !self.pointer.is_homed();
+        if homing && buttons != 0 {
+            // the position was lost while a button is held (a failed send): homing now would drag the finger into
+            // the corner, so the pointer stays put until the button is let go
+            return;
+        }
         if homing {
             let reports = self.pointer.home(self.size);
             self.emit(reports, buttons, REPORT_GAP);
@@ -502,11 +510,15 @@ fn worker(mouse: Arc<BleMouse>, rx: Receiver<NavEvent>, gain: Gain, control: Arc
                 ctx.drag_step();
                 continue;
             }
-            // Idle: home as soon as connected, and re-home now and then to cancel dead-reckoning drift.
+            // Idle: home as soon as connected, and re-home now and then to cancel dead-reckoning drift. Not while a
+            // button is held: homing would drag the finger into the corner, or let go of it.
+            if ctx.buttons() != 0 {
+                continue;
+            }
             if !ctx.pointer.is_homed() {
                 let reports = ctx.pointer.home(ctx.size);
                 ctx.emit(reports, 0, REPORT_GAP);
-            } else if !ctx.pressed && ctx.pointer.needs_rehome() && last_activity.elapsed() > IDLE_BEFORE_REHOME {
+            } else if ctx.pointer.needs_rehome() && last_activity.elapsed() > IDLE_BEFORE_REHOME {
                 let reports = ctx.pointer.home(ctx.size);
                 ctx.emit(reports, 0, REPORT_GAP);
                 if let Some(t) = last_target {

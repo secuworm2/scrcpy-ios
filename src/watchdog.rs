@@ -33,7 +33,16 @@ fn is_registered(name: &str) -> Option<bool> {
     let _ = child.wait();
     let mut out = String::new();
     child.stdout.take()?.read_to_string(&mut out).ok();
-    Some(out.contains(name))
+    Some(lists_instance(&out, name))
+}
+
+/// Whether `dns-sd -B _airplay._tcp` output lists the instance `name` exactly (not just a name that contains it,
+/// such as another PC's "scrcpy-ios 2"). A line reads `<time> Add <flags> <if> local. _airplay._tcp. <name>`.
+fn lists_instance(out: &str, name: &str) -> bool {
+    out.lines().any(|line| {
+        line.split_whitespace().nth(1) == Some("Add")
+            && line.split_once("_airplay._tcp.").is_some_and(|(_, rest)| rest.trim() == name)
+    })
 }
 
 pub fn kill_process(pid: u32) {
@@ -94,7 +103,9 @@ pub fn warn_virtual_adapters() {
         cmd.args([
             "-NoProfile",
             "-Command",
-            "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match 'VMware|VirtualBox|Hyper-V|vEthernet|Host-Only' } | ForEach-Object { $_.Name }",
+            // UTF-8 output: by default it is the console code page (CP949 on Korean Windows) and names like
+            // "이더넷" would come out garbled
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match 'VMware|VirtualBox|Hyper-V|vEthernet|Host-Only' } | ForEach-Object { $_.Name }",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -106,4 +117,29 @@ pub fn warn_virtual_adapters() {
             println!("  If the iPhone lists this PC but \"cannot connect\", disable them (Windows adapter settings) and try again.");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what `dns-sd -B _airplay._tcp local` printed for a registered service
+    const OUT: &str = "Browsing for _airplay._tcp.local\n\
+Timestamp     A/R Flags if Domain                    Service Type              Instance Name\n\
+19:50:44.066  Add     3 80 local.                    _airplay._tcp.            scrcpy-ios 2\n\
+19:50:44.066  Add     2 21 local.                    _airplay._tcp.            Living Room TV\n";
+
+    #[test]
+    fn only_the_exact_instance_name_counts() {
+        assert!(lists_instance(OUT, "scrcpy-ios 2"));
+        assert!(lists_instance(OUT, "Living Room TV"));
+        assert!(!lists_instance(OUT, "scrcpy-ios"), "another PC's \"scrcpy-ios 2\" is not this one");
+        assert!(!lists_instance(OUT, "TV"));
+    }
+
+    #[test]
+    fn a_removed_instance_does_not_count() {
+        let out = "10:00:00.000  Rmv     0 21 local.                    _airplay._tcp.            scrcpy-ios\n";
+        assert!(!lists_instance(out, "scrcpy-ios"));
+    }
 }

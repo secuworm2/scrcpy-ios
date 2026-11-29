@@ -335,6 +335,10 @@ fn data_dir() -> PathBuf {
         .join("scrcpy-ios")
 }
 
+/// Set for a restarted copy when the output goes to the log file in the data directory.
+#[cfg(windows)]
+const ENV_LOGGING: &str = "SCRCPY_IOS_LOGGING";
+
 static CALIBRATION_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Waits for the mirror window, then measures the pointer gain and hands it to the pointer worker.
@@ -546,8 +550,10 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     let log_path = data_dir().join("scrcpy-ios.log");
+    // A copy started by a restart writes to the log it inherited from the previous one (its console is shared and
+    // already hidden), so it cannot find out by itself: the previous copy tells it.
     #[cfg(windows)]
-    let logging = cfg.tray && hide_console_and_log_to(&log_path);
+    let logging = cfg.tray && (hide_console_and_log_to(&log_path) || env::var_os(ENV_LOGGING).is_some());
 
     set_console_title(&format!("scrcpy-ios - {}", cfg.name));
 
@@ -699,10 +705,13 @@ fn main() -> ExitCode {
     if restart.load(std::sync::atomic::Ordering::SeqCst) {
         // the Bonjour registration was lost: start a fresh copy of this program, which registers again
         if let Ok(exe) = env::current_exe() {
-            let spawned = Command::new(exe)
-                .args(env::args().skip(1))
-                .env("SCRCPY_IOS_RESTART_AFTER", std::process::id().to_string())
-                .spawn();
+            let mut cmd = Command::new(exe);
+            cmd.args(env::args().skip(1)).env("SCRCPY_IOS_RESTART_AFTER", std::process::id().to_string());
+            #[cfg(windows)]
+            if logging {
+                cmd.env(ENV_LOGGING, "1");
+            }
+            let spawned = cmd.spawn();
             if let Err(e) = spawned {
                 eprintln!("error: could not restart: {e}");
                 return ExitCode::from(1);

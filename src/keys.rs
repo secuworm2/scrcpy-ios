@@ -40,6 +40,8 @@ const USAGE_SPACE: u8 = 0x2C;
 /// Left and right Ctrl in the modifier byte of a keyboard report.
 const REPORT_CTRL: u8 = 0x11;
 const VK_V: u32 = 0x56;
+/// Pastes longer than this many key strokes say how to stop them.
+const LONG_PASTE: usize = 200;
 
 const MOD_CTRL: u8 = 0b0000_0011;
 #[cfg(test)]
@@ -68,6 +70,97 @@ fn update_mods(mods: u8, vk: u32, down: bool) -> u8 {
     }
 }
 
+/// Virtual key and scan code (with the extended flag) of each modifier bit in `MODS`.
+const MOD_KEYS: [(u8, u32, u16, bool); 6] = [
+    (0b0000_0001, 0xA2, 0x1D, false), // left Ctrl
+    (0b0000_0010, 0xA3, 0x1D, true),  // right Ctrl
+    (0b0000_0100, 0xA0, 0x2A, false), // left Shift
+    (0b0000_1000, 0xA1, 0x36, false), // right Shift
+    (0b0001_0000, 0xA4, 0x38, false), // left Alt
+    (0b0010_0000, 0xA5, 0x38, true),  // right Alt
+];
+
+/// What the hook does with one key event.
+#[derive(Debug, PartialEq)]
+enum Decision {
+    /// Leave it to Windows.
+    Pass,
+    /// Send it to the iPhone and hide it from Windows.
+    Forward,
+    /// Ctrl+V: type the PC clipboard on the iPhone.
+    Paste,
+    /// A window management shortcut (Alt+Tab, ...) pressed in the mirror window: Windows gets it. `inject` are the
+    /// modifiers held for it that went to the iPhone, so Windows never saw them go down: they have to be pressed
+    /// for Windows before the key, or it would see a plain Tab.
+    System { inject: Vec<u32> },
+}
+
+/// Decides what happens to a key event. `passed` holds the keys whose press went to Windows: their repeats and
+/// release go there too, wherever the focus is by then, or Windows would be left with a key it believes is held
+/// (for example the Alt of an Alt+Tab that switched to the mirror window).
+fn decide(passed: &mut HashSet<u32>, mods: u8, vk: u32, down: bool, alt_flag: bool, focused: bool) -> Decision {
+    if passed.contains(&vk) {
+        if !down {
+            passed.remove(&vk);
+        }
+        return Decision::Pass;
+    }
+    if !focused {
+        if down {
+            passed.insert(vk);
+        }
+        return Decision::Pass;
+    }
+    let alt = mods & MOD_ALT != 0 || alt_flag;
+    let ctrl = mods & MOD_CTRL != 0;
+    match route(vk, alt, ctrl) {
+        // Ctrl+V (also with Shift) pastes the PC clipboard: on iOS Ctrl+V does nothing (paste is Cmd+V)
+        Route::Forward if down && vk == VK_V && ctrl && !alt => Decision::Paste,
+        Route::Forward => Decision::Forward,
+        Route::System if down => {
+            passed.insert(vk);
+            let inject: Vec<u32> = MOD_KEYS
+                .iter()
+                .filter(|&&(bit, mvk, _, _)| mods & bit != 0 && !passed.contains(&mvk))
+                .map(|&(_, mvk, _, _)| mvk)
+                .collect();
+            passed.extend(inject.iter().copied());
+            Decision::System { inject }
+        }
+        // the release of a shortcut key whose press went elsewhere (handled above): nothing to undo
+        Route::System => Decision::Pass,
+    }
+}
+
+/// Presses `modifiers` and then the key `vk` for Windows, as injected input (which the hook lets through).
+fn inject_shortcut(modifiers: &[u32], vk: u32, scan: u32, extended: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, VIRTUAL_KEY,
+    };
+    let key = |vk: u32, scan: u16, extended: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk as u16),
+                wScan: scan,
+                dwFlags: if extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let mut inputs: Vec<INPUT> = modifiers
+        .iter()
+        .filter_map(|m| MOD_KEYS.iter().find(|k| k.1 == *m))
+        .map(|&(_, mvk, mscan, mext)| key(mvk, mscan, mext))
+        .collect();
+    inputs.push(key(vk, scan as u16, extended));
+    // SAFETY: `inputs` is a valid slice of keyboard INPUTs for the duration of the call.
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Lets other parts of the program (the tray menu) ask for a paste.
 #[derive(Clone)]
 pub struct Keys {
@@ -83,7 +176,7 @@ impl Keys {
 struct Hook {
     pid: u32,
     tx: Mutex<Sender<Msg>>,
-    /// Keys whose press was left to Windows: their release must be left to Windows too, or it would see a stuck key.
+    /// Keys whose press was left to Windows (see `decide`).
     passed: Mutex<HashSet<u32>>,
 }
 
@@ -116,39 +209,36 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 // the modifiers held before this key, then this key's own effect on them
                 let mods = MODS.load(Ordering::SeqCst);
                 MODS.store(update_mods(mods, kb.vkCode, down), Ordering::SeqCst);
-                let passed_before = h.passed.lock().map(|mut p| up && p.remove(&kb.vkCode)).unwrap_or(false);
-                if !passed_before && mirror_has_focus(h.pid) {
-                    let alt = mods & MOD_ALT != 0 || kb.flags.0 & LLKHF_ALTDOWN.0 != 0;
-                    let ctrl = mods & MOD_CTRL != 0;
-                    match route(kb.vkCode, alt, ctrl) {
-                        // Ctrl+V (also with Shift) pastes the PC clipboard: on iOS Ctrl+V does nothing (paste is Cmd+V)
-                        Route::Forward if down && kb.vkCode == VK_V && ctrl && !alt => {
-                            if let Ok(tx) = h.tx.lock() {
-                                let _ = tx.send(Msg::Paste);
-                            }
-                            return LRESULT(1);
+                let extended = kb.flags.0 & LLKHF_EXTENDED.0 != 0;
+                let alt_flag = kb.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                let decision = match h.passed.lock() {
+                    Ok(mut p) => decide(&mut p, mods, kb.vkCode, down, alt_flag, mirror_has_focus(h.pid)),
+                    Err(_) => Decision::Pass,
+                };
+                match decision {
+                    Decision::Pass => {}
+                    Decision::Paste => {
+                        if let Ok(tx) = h.tx.lock() {
+                            let _ = tx.send(Msg::Paste);
                         }
-                        Route::Forward => {
-                            let ev = KeyEvent {
-                                vk: kb.vkCode,
-                                scan: kb.scanCode,
-                                extended: kb.flags.0 & LLKHF_EXTENDED.0 != 0,
-                                down,
-                            };
-                            if let Ok(tx) = h.tx.lock() {
-                                let _ = tx.send(Msg::Key(ev));
-                            }
-                            return LRESULT(1);
+                        return LRESULT(1);
+                    }
+                    Decision::Forward => {
+                        let ev = KeyEvent { vk: kb.vkCode, scan: kb.scanCode, extended, down };
+                        if let Ok(tx) = h.tx.lock() {
+                            let _ = tx.send(Msg::Key(ev));
                         }
-                        Route::System => {
-                            if down {
-                                if let Ok(mut p) = h.passed.lock() {
-                                    p.insert(kb.vkCode);
-                                }
-                                if let Ok(tx) = h.tx.lock() {
-                                    let _ = tx.send(Msg::ReleaseAll); // e.g. the Alt that began Alt+Tab was already sent
-                                }
-                            }
+                        return LRESULT(1);
+                    }
+                    Decision::System { inject } => {
+                        if let Ok(tx) = h.tx.lock() {
+                            let _ = tx.send(Msg::ReleaseAll); // e.g. the Alt that began Alt+Tab was already sent
+                        }
+                        if !inject.is_empty() {
+                            // Injected input is queued behind this event, so this key is swallowed and pressed
+                            // again after the modifiers. Its physical release and theirs then go to Windows.
+                            inject_shortcut(&inject, kb.vkCode, kb.scanCode, extended);
+                            return LRESULT(1);
                         }
                     }
                 }
@@ -168,12 +258,20 @@ fn tap(mouse: &BleMouse, report: [u8; 8]) -> Result<(), String> {
 
 /// Types `text` on the iPhone. `korean` is what its input language is believed to be (`None`: not known) and is
 /// kept up to date; when it is not known, the iPhone is assumed to be in the language the text starts with.
-fn type_text(mouse: &BleMouse, text: &str, korean: &mut Option<bool>) -> Result<(), String> {
+/// `stop` is asked before every stroke; when it says so, typing ends there.
+fn type_text(mouse: &BleMouse, text: &str, korean: &mut Option<bool>, stop: &mut dyn FnMut() -> bool) -> Result<(), String> {
     let (strokes, skipped) = crate::paste::strokes(text);
     if skipped > 0 {
         eprintln!("scrcpy-ios: pasting: {skipped} characters cannot be typed (emoji, other scripts) and were left out");
     }
+    if strokes.len() > LONG_PASTE {
+        println!("scrcpy-ios: typing {} keys on the iPhone; press any key to stop", strokes.len());
+    }
     for s in strokes {
+        if stop() {
+            println!("scrcpy-ios: pasting stopped");
+            break;
+        }
         let want = match s.lang {
             Lang::Hangul => Some(true),
             Lang::Latin => Some(false),
@@ -287,7 +385,9 @@ pub fn start(pid: u32, mouse: Arc<BleMouse>, control: Arc<Control>) -> Option<Ke
                             if debug {
                                 eprintln!("scrcpy-ios[key]: pasting {} characters, input believed korean={korean:?}", text.chars().count());
                             }
-                            if let Err(e) = type_text(&mouse, &text, &mut korean) {
+                            // a key pressed meanwhile (in the mirror window) stops the paste
+                            let mut stop = || matches!(rx.try_recv(), Ok(Msg::Key(KeyEvent { down: true, .. })));
+                            if let Err(e) = type_text(&mouse, &text, &mut korean, &mut stop) {
                                 eprintln!("scrcpy-ios: pasting failed: {e}");
                             }
                         }
@@ -323,5 +423,57 @@ mod tests {
         m = update_mods(m, 0xA3, true); // right Ctrl
         m = update_mods(m, 0xA2, false); // releasing the left one keeps the right one
         assert!(m & MOD_CTRL != 0);
+    }
+
+    const LALT: u32 = 0xA4;
+    const LCTRL: u32 = 0xA2;
+    const TAB: u32 = 0x09;
+    const ESC: u32 = 0x1B;
+    const ALT: u8 = 0b0001_0000;
+
+    #[test]
+    fn alt_tab_in_the_mirror_window_presses_alt_for_windows_first() {
+        let mut passed = HashSet::new();
+        // Alt goes to the iPhone, so Windows does not know it is held ...
+        assert_eq!(decide(&mut passed, 0, LALT, true, false, true), Decision::Forward);
+        // ... and has to be pressed for Windows with the Tab
+        assert_eq!(decide(&mut passed, ALT, TAB, true, false, true), Decision::System { inject: vec![LALT] });
+        // the rest of the shortcut is Windows' own: Tab and Alt releases, more Tabs, wherever the focus is
+        assert_eq!(decide(&mut passed, ALT, TAB, false, false, true), Decision::Pass);
+        assert_eq!(decide(&mut passed, ALT, TAB, true, false, false), Decision::Pass);
+        assert_eq!(decide(&mut passed, ALT, TAB, false, false, false), Decision::Pass);
+        assert_eq!(decide(&mut passed, ALT, LALT, false, false, true), Decision::Pass);
+        assert!(passed.is_empty());
+    }
+
+    #[test]
+    fn a_key_pressed_elsewhere_is_released_to_windows_in_the_mirror_window() {
+        let mut passed = HashSet::new();
+        // Alt+Tab from another window into the mirror window
+        assert_eq!(decide(&mut passed, 0, LALT, true, false, false), Decision::Pass);
+        assert_eq!(decide(&mut passed, ALT, TAB, true, true, false), Decision::Pass);
+        assert_eq!(decide(&mut passed, ALT, TAB, false, true, true), Decision::Pass);
+        // the mirror window has focus now, but Windows saw Alt go down, so it must see it go up
+        assert_eq!(decide(&mut passed, ALT, LALT, true, true, true), Decision::Pass); // key repeat
+        assert_eq!(decide(&mut passed, ALT, LALT, false, true, true), Decision::Pass);
+        assert!(passed.is_empty());
+        // from then on keys go to the iPhone again
+        assert_eq!(decide(&mut passed, 0, 0x41, true, false, true), Decision::Forward);
+    }
+
+    #[test]
+    fn modifiers_already_known_to_windows_are_not_pressed_again() {
+        let mut passed = HashSet::new();
+        decide(&mut passed, 0, LALT, true, false, false); // Alt pressed in another window
+        assert_eq!(decide(&mut passed, ALT, TAB, true, false, true), Decision::System { inject: vec![] });
+    }
+
+    #[test]
+    fn ctrl_esc_and_ctrl_v() {
+        let mut passed = HashSet::new();
+        assert_eq!(decide(&mut passed, 0, LCTRL, true, false, true), Decision::Forward);
+        assert_eq!(decide(&mut passed, 0b1, VK_V, true, false, true), Decision::Paste);
+        assert_eq!(decide(&mut passed, 0b1, VK_V, false, false, true), Decision::Forward);
+        assert_eq!(decide(&mut passed, 0b1, ESC, true, false, true), Decision::System { inject: vec![LCTRL] });
     }
 }

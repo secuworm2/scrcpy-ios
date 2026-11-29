@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "scrcpy-like iPhone screen mirroring launcher for Windows, built on UxPlay (AirPlay)"
 license = "GPL-3.0-or-later"
+authors = ["SECUWORM"]
 publish = false
 
 [dependencies]

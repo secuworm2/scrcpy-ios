@@ -245,7 +245,11 @@ scroll with the wheel. See `docs/touch-input-notes.md` for the measurements behi
 
 ## License
 
-GPL-3.0-or-later (see `LICENSE`), the same as UxPlay.
+Copyright (C) 2026 SECUWORM
+
+scrcpy-ios is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+later version (GPL-3.0-or-later, see `LICENSE`), the same license family as UxPlay. It comes with no warranty.
 
 - Versions and licenses of the bundled third-party components (UxPlay, FFmpeg, GStreamer, ...) are listed in
   `THIRD_PARTY_LICENSES.txt` in the bundle, with full texts in `licenses\`.

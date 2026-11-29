@@ -27,7 +27,7 @@ done
   echo "THIRD-PARTY SOFTWARE IN THIS PACKAGE"
   echo "===================================="
   echo
-  echo "scrcpy-ios (launcher)  GPL-3.0-or-later   see LICENSE"
+  echo "scrcpy-ios (launcher)  GPL-3.0-or-later   Copyright (C) 2026 SECUWORM, see LICENSE"
   echo "UxPlay 1.74            GPL-3.0            https://github.com/FDH2/UxPlay"
   echo "  (modified at commit 4e95a9e with the patches in scrcpy-ios's patches/ folder: an AAC decoder fallback"
   echo "   so libav is no longer required at startup, and mouse events on the video window printed for the"

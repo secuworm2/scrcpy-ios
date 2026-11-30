@@ -22,6 +22,8 @@ for p in "$ROOT"/patches/*.patch; do
 done
 
 mkdir -p build && cd build
-cmake -G Ninja ..
+# NO_MARCH_NATIVE: UxPlay defaults to -march=native, which bakes in the build machine's CPU features
+# (e.g. AVX-512) and crashes elsewhere with 0xc000001d (illegal instruction).
+cmake -G Ninja -DNO_MARCH_NATIVE=ON ..
 ninja
 ls -l uxplay.exe
